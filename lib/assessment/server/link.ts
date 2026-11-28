@@ -5,7 +5,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
  * as simulation interview links signs them, with a different purpose prefix so a
  * candidate token can never be used as a review token (or vice versa).
  */
-export type LinkKind = "candidate" | "review";
+export type LinkKind = "candidate" | "review" | "live-candidate" | "live-review";
 
 const DEVELOPMENT_SECRET = "ctrl-development-interview-link-v1";
 const SIGNATURE_BYTES = 10;
