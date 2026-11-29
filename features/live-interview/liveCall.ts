@@ -59,6 +59,8 @@ export const INITIAL_CALL_STATE: CallState = {
 };
 
 const CHECKPOINT_MS = 15_000;
+/** After the scheduled end: a firm "we have to stop" at 2.5 minutes over, and the call hangs up at 3. */
+const FINAL_WARNING_MS = 150_000;
 const OVERRUN_MS = 3 * 60_000;
 const END_FALLBACK_MS = 10_000;
 /** Mic level (0–1, see startMicrophone) below which input counts as noise while the agent speaks. */
@@ -119,6 +121,7 @@ export class LiveCall {
   private reconnecting = false;
   private pendingEnd = false; // agent called end_interview; hang up after the goodbye plays
   private timeUpSent = false;
+  private finalWarningSent = false;
   // Silence tracking: are we waiting for the candidate, since when, and how many check-ins so far.
   private awaitingCandidate = false;
   private waitingSince = 0;
@@ -156,12 +159,13 @@ export class LiveCall {
     return !this.player?.speaking && Date.now() - this.lastSpeechAt < 800;
   }
 
-  async start(callCamera?: CallCamera) {
+  async start(callCamera?: CallCamera, micDeviceId?: string) {
     this.update({ ...INITIAL_CALL_STATE, status: "connecting" });
     this.closing = false;
     this.ended = false;
     this.pendingEnd = false;
     this.timeUpSent = false;
+    this.finalWarningSent = false;
     this.awaitingCandidate = false;
     this.silenceStep = 0;
     this.pendingDelayMs = null;
@@ -196,6 +200,7 @@ export class LiveCall {
         // While the agent talks, only clear speech gets through, so a cough, a door
         // or a keyboard doesn't cut it off mid-sentence.
         () => (this.player?.speaking ? AGENT_SPEAKING_GATE : 0),
+        micDeviceId,
       );
       this.setup = await this.handlers.getSetup();
       this.startedAt = Date.now();
@@ -269,7 +274,15 @@ export class LiveCall {
         const limit = (this.setup?.durationMinutes ?? 0) * 60_000;
         if (limit && ms >= limit && !this.timeUpSent && this.session) {
           this.timeUpSent = true;
-          this.session.sendClientContent(systemNote("time is up. Thank the candidate, say goodbye and call end_interview."));
+          this.session.sendClientContent(
+            systemNote("time is up. If the candidate is in the middle of an answer, let them finish that point, then thank them, say goodbye and call end_interview. Don't ask any new questions."),
+          );
+        }
+        if (limit && ms >= limit + FINAL_WARNING_MS && !this.finalWarningSent && this.session) {
+          this.finalWarningSent = true;
+          this.session.sendClientContent(
+            systemNote("the call must end now. Politely interrupt if the candidate is still talking: say you're out of time, thank them, say the team will be in touch, and call end_interview."),
+          );
         }
         if (limit && ms >= limit + OVERRUN_MS) this.finish();
         this.checkSilence();

@@ -23,7 +23,7 @@ export function HowItWorks() {
           shows you the outcome, decision by decision. The example below is deliberately simple:
           move one rule and the same solution stops working.
         </p>
-        <TryItNow label="Try a problem statement" className="mt-8" />
+        <TryItNow label="Try a problem statement" href="/app" className="mt-8" />
       </Reveal>
 
       <Reveal delay={80} className="mt-14">

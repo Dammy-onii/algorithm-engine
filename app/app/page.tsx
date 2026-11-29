@@ -1,6 +1,10 @@
-import { WorldCataloguePage } from "@/features/engine/catalogue/pages/WorldCataloguePage";
+import { redirect } from "next/navigation";
 
-/** The world-picker / catalogue, now behind `/app`. */
-export default function AppHomePage() {
+import { WorldCataloguePage } from "@/features/engine/catalogue/pages/WorldCataloguePage";
+import { getCurrentUser } from "@/lib/supabase/server";
+
+/** The world-picker / catalogue behind `/app`. Signed-in hiring teams go to their dashboard instead. */
+export default async function AppHomePage() {
+  if (await getCurrentUser()) redirect("/dashboard");
   return <WorldCataloguePage />;
 }

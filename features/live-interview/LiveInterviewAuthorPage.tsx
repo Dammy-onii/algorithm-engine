@@ -139,11 +139,16 @@ export function LiveInterviewAuthorPage() {
   }
 
   return (
-    <PageLayout title="New live interview" subtitle="An AI agent interviews the candidate by voice; Claude and Gemini score the call." className="max-w-3xl pb-16">
+    <PageLayout title="New live interview" subtitle="An AI interviewer talks with the candidate by voice; two independent reviewers score the call." className="max-w-3xl pb-16">
       <form onSubmit={submit} className="space-y-6 px-6 sm:px-10">
-        <button type="button" onClick={() => setDraft(fromDemo())} className="text-sm font-medium text-signal hover:underline">
-          Fill in the example brief
-        </button>
+        <div className="flex flex-wrap gap-x-6 gap-y-2">
+          <Link href="/live/setup" className="text-sm font-medium text-signal hover:underline">
+            Quick setup from your company website or a PDF
+          </Link>
+          <button type="button" onClick={() => setDraft(fromDemo())} className="text-sm font-medium text-signal hover:underline">
+            Fill in the example brief
+          </button>
+        </div>
 
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="sm:col-span-2">
@@ -164,7 +169,7 @@ export function LiveInterviewAuthorPage() {
           </div>
           <div>
             <label className={label} htmlFor="duration">Length (minutes)</label>
-            <input id="duration" type="number" min={5} max={60} className={input} value={draft.durationMinutes} onChange={(e) => set("durationMinutes", Number(e.target.value))} />
+            <input id="duration" type="number" min={5} max={25} className={input} value={draft.durationMinutes} onChange={(e) => set("durationMinutes", Number(e.target.value))} />
           </div>
           <div className="sm:col-span-2">
             <label className={label} htmlFor="tone">Interviewer manner</label>

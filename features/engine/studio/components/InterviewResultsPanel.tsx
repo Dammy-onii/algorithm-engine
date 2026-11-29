@@ -15,6 +15,8 @@ interface Props {
   activeScenario: string | null;
   completedScenarios: number;
   onSubmit: () => void;
+  /** Candidates (interview links): confirm the submission, but never show scores. */
+  hideScores?: boolean;
 }
 
 export function InterviewResultsPanel({
@@ -27,8 +29,9 @@ export function InterviewResultsPanel({
   activeScenario,
   completedScenarios,
   onSubmit,
+  hideScores = false,
 }: Props) {
-  const visibleScenarios = report?.scenarios ?? liveScenarios;
+  const visibleScenarios = hideScores ? [] : (report?.scenarios ?? liveScenarios);
 
   return (
     <section className="rounded-lg border border-zinc-200 bg-white p-4 dark:border-zinc-700 dark:bg-zinc-900">
@@ -87,7 +90,13 @@ export function InterviewResultsPanel({
         </div>
       )}
 
-      {report && (
+      {report && hideScores && (
+        <p className="mt-4 rounded-md border border-zinc-200 bg-zinc-50 p-3 text-sm dark:border-zinc-700 dark:bg-zinc-800">
+          Submitted. Your solution has been sent to the hiring team. You can keep improving it and submit again; they see your best version.
+        </p>
+      )}
+
+      {report && !hideScores && (
         <>
           <div className="mt-4 grid grid-cols-3 gap-2">
             <Metric label="Score" value={`${report.overallScore}/100`} />

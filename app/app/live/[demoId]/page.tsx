@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 
-import { PageLayout } from "@/features/engine/application/components/PageLayout";
 import { LiveRoom } from "@/features/live-interview/LiveRoom";
 import { getDemoInterview } from "@/lib/live-interview/demos";
 import { liveInterviewsEnabled } from "@/lib/live-interview/flag";
@@ -22,7 +21,7 @@ export default async function LiveInterviewDemoPage({ params }: Props) {
   if (!demo) notFound();
   const { brief } = demo;
   return (
-    <PageLayout title="CTRL" titleHref="/app" backLabel="All problems" backHref="/app" className="w-full max-w-none">
+    <main className="min-h-screen">
       <LiveRoom
         mode={{ kind: "demo", demoId: demo.id, competencies: brief.competencies }}
         title={demo.title}
@@ -32,6 +31,6 @@ export default async function LiveInterviewDemoPage({ params }: Props) {
         durationMinutes={brief.durationMinutes}
         camera={brief.camera ?? "optional"}
       />
-    </PageLayout>
+    </main>
   );
 }

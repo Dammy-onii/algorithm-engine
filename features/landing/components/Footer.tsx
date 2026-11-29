@@ -4,7 +4,10 @@ import type { NavLink } from "./Nav";
 const DEFAULT_LINKS: NavLink[] = [
   { label: "For companies", href: "/" },
   { label: "For education", href: "/education" },
-  { label: "Try it now", href: "/app" },
+  { label: "Problems", href: "/app" },
+  { label: "Try some of our problems", href: "/try" },
+  { label: "Set up an interview", href: "/live/setup" },
+  { label: "Log in", href: "/login" },
 ];
 
 interface FooterProps {

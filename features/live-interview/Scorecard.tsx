@@ -8,7 +8,7 @@ import { verdict } from "@/lib/live-interview/verdict";
  * says what was looked for, how the candidate did, and the candidate's own words.
  */
 
-const SCORER_LABEL: Record<ScorerResult["scorer"], string> = { claude: "Claude", gemini: "Gemini" };
+const SCORER_LABEL: Record<ScorerResult["scorer"], string> = { claude: "Reviewer A", gemini: "Reviewer B" };
 
 const RATING: Record<number, { label: string; style: string }> = {
   5: { label: "Exceptional", style: "bg-green-100 text-green-900 dark:bg-green-950 dark:text-green-200" },
@@ -337,7 +337,7 @@ export function Scorecard({ report, competencies, transcript, flags = [], camera
           <div className="mt-2 space-y-2 leading-relaxed">
             <p>
               The hiring team chose {competencies.length} skills for this role, listed below with what a strong answer sounds like.
-              After the call, two AI reviewers (Claude and Gemini) each read the full transcript separately and rated the candidate
+              After the call, two independent AI reviewers each read the full transcript separately and rated the candidate
               on each skill, from &ldquo;Well below the bar&rdquo; to &ldquo;Exceptional&rdquo;.
             </p>
             <p>

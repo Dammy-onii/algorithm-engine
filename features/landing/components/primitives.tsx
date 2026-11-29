@@ -106,11 +106,13 @@ export function PillLink({
  */
 export function TryItNow({
   tone = "dark",
-  label = "Try it now",
+  label = "Try some of our problems",
+  href = "/try",
   className = "",
 }: {
   tone?: "dark" | "light";
   label?: string;
+  href?: string;
   className?: string;
 }) {
   const styles =
@@ -119,7 +121,7 @@ export function TryItNow({
       : "bg-white text-ink ring-white/25 hover:bg-white/90 hover:ring-white/40";
   return (
     <Link
-      href="/app"
+      href={href}
       className={`group inline-flex shrink-0 items-center gap-2 rounded-full px-5 py-2.5 text-sm font-semibold shadow-md ring-4 transition hover:-translate-y-0.5 hover:shadow-lg ${styles} ${className}`}
     >
       {label}

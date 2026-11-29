@@ -31,7 +31,7 @@ export function useLiveCall(handlers: CallHandlers) {
 
   return {
     ...state,
-    start: (camera?: CallCamera) => callRef.current?.start(camera),
+    start: (camera?: CallCamera, micDeviceId?: string) => callRef.current?.start(camera, micDeviceId),
     setMuted: (muted: boolean) => callRef.current?.setMuted(muted),
     hangUp: () => callRef.current?.finish(),
   };

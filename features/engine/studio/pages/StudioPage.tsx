@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 
@@ -74,6 +74,8 @@ import {
 import { interviewAssignmentProblemPath } from "@/lib/interview/assignmentRoutes";
 import { findWorld } from "@/lib/content/datasets";
 import { testTracking, type TestContext } from "@/shared/analytics/track";
+import { useAssignmentTimer } from "@/lib/interview/assignmentTimer";
+import { readKitCandidate, useKitCandidate } from "@/lib/live-interview/setup/kitCandidate";
 
 interface StudioPageProps {
   packId: string;
@@ -92,7 +94,8 @@ async function streamVisualPolicySubmission(
   const response = await fetch("/api/interview/submit", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ challengeId, brain }),
+    // Inside an interview kit, the attempt token lets the server record the result for the hiring team.
+    body: JSON.stringify({ challengeId, brain, kitAttempt: readKitCandidate()?.attemptToken }),
   });
   if (!response.ok) {
     const payload = (await response.json()) as { error?: string };
@@ -355,6 +358,11 @@ export function StudioPage({
   const [activeHiddenCase, setActiveHiddenCase] = useState<string | null>(null);
   const [hiddenCasesCompleted, setHiddenCasesCompleted] = useState(0);
   const isInterviewWorkspace = workspaceMode === "interview";
+  // Candidates (an interview link, or a part of an interview kit) never see their own scores.
+  const kitCandidate = useKitCandidate();
+  const hideCandidateScores = isInterviewWorkspace || Boolean(kitCandidate);
+  // A time limit from the interview link covers the whole set; opening a challenge starts it.
+  const timer = useAssignmentTimer(isInterviewWorkspace ? interviewAssignment?.id : undefined, true);
   const assignmentNextPath =
     interviewAssignment &&
     interviewAssignment.currentIndex < interviewAssignment.challengeIds.length - 1
@@ -660,6 +668,17 @@ export function StudioPage({
     completedIds.has(item.id),
   ).length;
 
+  // Time's up while working on this challenge: hand in what's there, once.
+  const sawClockRunning = useRef(false);
+  const autoSubmitted = useRef(false);
+  useEffect(() => {
+    if (timer && !timer.expired && timer.leftMs !== null) sawClockRunning.current = true;
+    if (!timer?.expired || !sawClockRunning.current || autoSubmitted.current || submitting || submissionReport) return;
+    autoSubmitted.current = true;
+    queueMicrotask(() => void onSubmitInterview());
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- fires when the clock runs out
+  }, [timer?.expired, timer?.leftMs]);
+
   return (
     <main className="flex min-h-dvh w-full min-w-0 max-w-full flex-col overflow-x-hidden bg-zinc-100 p-2 text-zinc-900 dark:bg-[#0f0f0f] dark:text-zinc-100 xl:h-dvh xl:min-h-0 xl:overflow-hidden">
       <header className="sticky top-2 z-50 flex min-h-14 w-full min-w-0 flex-nowrap items-center justify-between gap-2 rounded-xl border border-zinc-200 bg-white/95 px-3 py-2 shadow-sm backdrop-blur dark:border-zinc-800 dark:bg-[#1b1b1b]/95 dark:shadow-none xl:static">
@@ -715,6 +734,16 @@ export function StudioPage({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
+          {timer && timer.leftMs !== null && (
+            <span
+              aria-label="Time left"
+              className={`rounded-lg px-2.5 py-1.5 font-mono text-sm font-semibold tabular-nums ${
+                timer.leftMs < 5 * 60_000 ? "bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300" : "bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
+              }`}
+            >
+              {Math.floor(timer.leftMs / 60_000)}:{String(Math.floor((timer.leftMs % 60_000) / 1000)).padStart(2, "0")} left
+            </span>
+          )}
           {!isInterviewWorkspace && (
             <>
               <ChallengeArrow
@@ -906,7 +935,7 @@ export function StudioPage({
                             }
                             results={objectiveResults}
                             onNext={
-                              passed && assignmentNextPath
+                              (hideCandidateScores ? submissionReport : passed) && assignmentNextPath
                                 ? () => router.push(assignmentNextPath)
                                 : !isInterviewWorkspace &&
                                     passed &&
@@ -974,6 +1003,7 @@ export function StudioPage({
                     scenarioCount={challenge.interviewEvaluation.scenarioCount}
                     passingScore={challenge.interviewEvaluation.passingScore}
                     onSubmit={onSubmitInterview}
+                    hideScores={hideCandidateScores}
                   />
                 )}
               </div>
@@ -1115,6 +1145,21 @@ export function StudioPage({
           onFinish={finishWalkthrough}
           onShowPanel={setMobileWorkspace}
         />
+      )}
+      {timer?.expired && (
+        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-zinc-100/95 p-6 backdrop-blur-sm dark:bg-[#0f0f0f]/95" role="alertdialog" aria-labelledby="times-up">
+          <div className="max-w-md text-center">
+            <h2 id="times-up" className="text-2xl font-semibold tracking-tight">Time&apos;s up</h2>
+            <p className="mt-3 text-sm leading-relaxed text-zinc-600 dark:text-zinc-400">
+              {submitting
+                ? "Submitting your latest solution…"
+                : submissionReport
+                  ? "Your latest solution has been sent to the hiring team."
+                  : "The time for these challenges has run out."}{" "}
+              {!submitting && (kitCandidate ? "Use Next part at the top of the page to carry on." : "You can close this page.")}
+            </p>
+          </div>
+        </div>
       )}
     </main>
   );

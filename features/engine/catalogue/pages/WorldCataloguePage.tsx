@@ -101,9 +101,9 @@ export function WorldCataloguePage() {
               </h2>
               <p className="mt-3 max-w-2xl text-base leading-relaxed text-ink-60 dark:text-zinc-400">
                 A spoken interview, like a video call. The agent asks follow-up questions
-                about your reasoning, then Claude and Gemini score the conversation
+                about your reasoning, then two independent reviewers score the conversation
                 separately, quoting what you said.{" "}
-                <Link href="/live/new" className="font-medium text-ink underline-offset-2 hover:underline dark:text-zinc-100">
+                <Link href="/live/setup" className="font-medium text-ink underline-offset-2 hover:underline dark:text-zinc-100">
                   Set one up for a candidate
                 </Link>
                 .

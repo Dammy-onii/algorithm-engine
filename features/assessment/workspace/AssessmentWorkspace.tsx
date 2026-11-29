@@ -10,6 +10,7 @@ import type { FileMap, PublicAssessment } from "@/lib/assessment/types";
 import { Brief } from "./Brief";
 import { collectProjectFiles } from "./collect";
 import { WorkspaceShell } from "./WorkspaceShell";
+import { useKitCandidate } from "@/lib/live-interview/setup/kitCandidate";
 
 interface SessionView {
   sessionId: string;
@@ -94,8 +95,12 @@ function Done({ late }: { late: boolean }) {
 }
 
 function Intro({ assessment, onStart }: { assessment: PublicAssessment; onStart: (name: string, email: string) => Promise<void> }) {
-  const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
+  // Inside an interview kit the candidate already gave their name and email.
+  const kitCandidate = useKitCandidate();
+  const [nameEdit, setName] = useState<string | null>(null);
+  const [emailEdit, setEmail] = useState<string | null>(null);
+  const name = nameEdit ?? kitCandidate?.name ?? "";
+  const email = emailEdit ?? kitCandidate?.email ?? "";
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const limit = assessment.settings.timeLimitMinutes;

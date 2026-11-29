@@ -15,10 +15,14 @@ import {
 } from "@/lib/interview/server/evaluateParkingSubmission";
 import { parkingInterviewSuite } from "@/lib/interview/server/parkingSuites";
 import { assertInterviewSubmissionBudget } from "@/lib/interview/server/submissionBudget";
+import { getKitRepository } from "@/lib/kits/repository";
+import { recordSimulationResult } from "@/lib/live-interview/setup/kit";
 
 interface SubmissionBody {
   challengeId?: unknown;
   brain?: unknown;
+  /** Set when the candidate is inside an interview kit; the result is saved for the hiring team. */
+  kitAttempt?: unknown;
 }
 
 export async function POST(request: Request) {
@@ -84,7 +88,7 @@ export async function POST(request: Request) {
       encoder.encode(`${JSON.stringify(event)}\n`);
 
     const stream = new ReadableStream<Uint8Array>({
-      pull(controller) {
+      async pull(controller) {
         try {
           if (phase === "suite-start") {
             controller.enqueue(
@@ -101,16 +105,18 @@ export async function POST(request: Request) {
 
           if (phase === "scenario-start") {
             if (index >= suite.length) {
-              controller.enqueue(
-                eventLine({
-                  type: "suite-complete",
-                  report: summarizeSubmission(
-                    evaluation.suiteId,
-                    results,
-                    evaluation.passingScore,
-                  ),
-                }),
+              const report = summarizeSubmission(
+                evaluation.suiteId,
+                results,
+                evaluation.passingScore,
               );
+              await recordSimulationResult(
+                getKitRepository(),
+                body.kitAttempt,
+                challenge.id,
+                report,
+              ).catch((error) => console.error("[kit] record simulation result", error));
+              controller.enqueue(eventLine({ type: "suite-complete", report }));
               controller.close();
               return;
             }

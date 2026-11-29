@@ -64,9 +64,17 @@ export async function startMicrophone(
   onLevel: (level: number) => void,
   /** Chunks quieter than this level are sent as silence (a noise gate). 0 = off. */
   gateLevel: () => number = () => 0,
+  /** The microphone the candidate picked on the setup screen; the default when unset. */
+  deviceId?: string,
 ): Promise<Microphone> {
   const stream = await navigator.mediaDevices.getUserMedia({
-    audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    audio: {
+      channelCount: 1,
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+      ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+    },
   });
   const context = new AudioContext();
   const url = URL.createObjectURL(new Blob([WORKLET_SOURCE], { type: "application/javascript" }));

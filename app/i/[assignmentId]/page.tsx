@@ -7,7 +7,13 @@ import { resolveInterviewAssignment } from "@/lib/interview/server/assignmentTok
 
 interface Props {
   params: Promise<{ assignmentId: string }>;
-  searchParams: Promise<{ problem?: string | string[] }>;
+  searchParams: Promise<{ problem?: string | string[]; limit?: string | string[] }>;
+}
+
+/** `?limit=` from an interview kit: minutes for the whole set (5 to 180). */
+function timeLimit(raw: string | string[] | undefined): number | undefined {
+  const minutes = Number.parseInt(Array.isArray(raw) ? raw[0] : (raw ?? ""), 10);
+  return Number.isInteger(minutes) && minutes >= 5 && minutes <= 180 ? minutes : undefined;
 }
 
 /** Compact multi-problem interview overview. */
@@ -49,6 +55,7 @@ export default async function InterviewAssignmentPage({
       assignment={assignment}
       pack={pack}
       challenges={challenges}
+      timeLimitMinutes={timeLimit(query.limit)}
     />
   );
 }

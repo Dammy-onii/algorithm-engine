@@ -32,6 +32,9 @@ function lines(value: unknown, label: string, maxItems: number, maxChars = 300):
   return items.map((v) => v.slice(0, maxChars));
 }
 
+/** Longest live interview, kept short so the interviewer stays on the facts it was given. */
+export const MAX_INTERVIEW_MINUTES = 25;
+
 /** Validate an interviewer's brief. Throws a 400 ServiceError with a readable message. */
 export function validateBrief(input: unknown): InterviewBrief {
   if (!input || typeof input !== "object") fail("Brief is required.");
@@ -39,10 +42,10 @@ export function validateBrief(input: unknown): InterviewBrief {
   const persona = (raw.persona ?? {}) as Record<string, unknown>;
 
   const duration = Number(raw.durationMinutes);
-  if (!Number.isInteger(duration) || duration < 5 || duration > 60) fail("Duration must be 5–60 minutes.");
+  if (!Number.isInteger(duration) || duration < 5 || duration > MAX_INTERVIEW_MINUTES) fail(`Duration must be 5–${MAX_INTERVIEW_MINUTES} minutes.`);
 
-  if (!Array.isArray(raw.competencies) || raw.competencies.length === 0 || raw.competencies.length > 8) {
-    fail("Add 1–8 competencies to listen for.");
+  if (!Array.isArray(raw.competencies) || raw.competencies.length === 0 || raw.competencies.length > 12) {
+    fail("Add 1–12 competencies to listen for.");
   }
   const competencies: Competency[] = raw.competencies.map((value, index) => {
     const c = (value ?? {}) as Record<string, unknown>;

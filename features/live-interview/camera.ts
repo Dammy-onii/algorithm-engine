@@ -72,9 +72,9 @@ export class CandidateCamera {
   tracking = false;
 
   /** Ask for the camera. Call inside the user's click. */
-  async open(): Promise<MediaStream> {
+  async open(deviceId?: string): Promise<MediaStream> {
     this.stream = await navigator.mediaDevices.getUserMedia({
-      video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: "user" },
+      video: { width: { ideal: 640 }, height: { ideal: 480 }, ...(deviceId ? { deviceId: { exact: deviceId } } : { facingMode: "user" }) },
       audio: false,
     });
     return this.stream;

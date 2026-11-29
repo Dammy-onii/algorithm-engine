@@ -28,7 +28,7 @@ const instrumentSerif = Instrument_Serif({
 const siteUrl =
   process.env.NEXT_PUBLIC_SITE_URL ||
   process.env.URL || // Netlify's primary site URL at build time
-  "https://ctrl-stud.netlify.app";
+  "https://ctr-l.studio";
 
 const TITLE = "CTRL — Technical assessments built around real work";
 const DESCRIPTION =

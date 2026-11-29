@@ -11,6 +11,8 @@ import type { InterviewAssignment } from "@/lib/interview/assignment";
 import { interviewAssignmentProblemPath } from "@/lib/interview/assignmentRoutes";
 import { TrackInterviewOpened } from "@/shared/analytics/TrackInterviewOpened";
 
+import { AssignmentTimerNote } from "../components/AssignmentTimerNote";
+
 const DIFFICULTY_LABEL: Record<DifficultyBand, string> = {
   example: "Example",
   easy: "Easy",
@@ -29,6 +31,8 @@ interface Props {
   assignment: InterviewAssignment;
   pack: PackInfo;
   challenges: ChallengeData[];
+  /** From the interview link: minutes for the whole set. */
+  timeLimitMinutes?: number;
 }
 
 /** Interview-only directory rendered by the compact shared assignment route. */
@@ -36,6 +40,7 @@ export function InterviewAssignmentDirectoryPage({
   assignment,
   pack,
   challenges,
+  timeLimitMinutes,
 }: Props) {
   const hiddenSuiteCount = challenges.filter(
     (challenge) => challenge.interviewEvaluation,
@@ -62,6 +67,9 @@ export function InterviewAssignmentDirectoryPage({
             Work through the assigned problems in order. Your work is saved
             separately for this interview link.
           </p>
+          <div className="mt-5">
+            <AssignmentTimerNote assignmentId={assignment.id} limitMinutes={timeLimitMinutes} challengeCount={challenges.length} />
+          </div>
         </div>
 
         <div className="grid items-start gap-8 lg:grid-cols-6">
