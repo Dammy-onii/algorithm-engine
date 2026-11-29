@@ -1,6 +1,8 @@
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
+import { SupabaseRecordStore, supabaseStorageAvailable } from "@/lib/supabase/recordStore";
+
 import type { LiveInterview, LiveSession } from "../types";
 
 export interface LiveInterviewStore {
@@ -93,18 +95,42 @@ export class FileLiveInterviewStore implements LiveInterviewStore {
   }
 }
 
+/** Supabase (production): see supabase/migrations/…_interview_records.sql. */
+export class SupabaseLiveInterviewStore implements LiveInterviewStore {
+  private records = new SupabaseRecordStore<LiveInterview, LiveSession>("live", (s) => s.interviewId);
+  createInterview(interview: LiveInterview) {
+    return this.records.createRecord(interview);
+  }
+  getInterview(id: string) {
+    return this.records.getRecord(id);
+  }
+  saveSession(session: LiveSession) {
+    return this.records.saveSession(session);
+  }
+  getSession(interviewId: string, sessionId: string) {
+    return this.records.getSession(interviewId, sessionId);
+  }
+  listSessions(interviewId: string) {
+    return this.records.listSessions(interviewId);
+  }
+}
+
 const globalForStore = globalThis as unknown as { __ctrlLiveInterviewStore?: LiveInterviewStore };
 
-/** Same ASSESSMENT_STORE switch as codebase assessments: "file" (dev default) or "memory". */
+/**
+ * Same ASSESSMENT_STORE switch as codebase assessments: "supabase" (the default when
+ * Supabase is configured), "file" (local development default) or "memory".
+ */
 export function getLiveInterviewStore(): LiveInterviewStore {
   if (globalForStore.__ctrlLiveInterviewStore) return globalForStore.__ctrlLiveInterviewStore;
-  const choice = process.env.ASSESSMENT_STORE ?? (process.env.NODE_ENV === "production" ? "" : "file");
+  const choice = process.env.ASSESSMENT_STORE || (supabaseStorageAvailable() ? "supabase" : process.env.NODE_ENV === "production" ? "" : "file");
   let store: LiveInterviewStore;
-  if (choice === "memory") store = new MemoryLiveInterviewStore();
+  if (choice === "supabase") store = new SupabaseLiveInterviewStore();
+  else if (choice === "memory") store = new MemoryLiveInterviewStore();
   else if (choice === "file") {
     store = new FileLiveInterviewStore(process.env.LIVE_INTERVIEW_DATA_DIR ?? path.join(process.cwd(), ".data", "live-interviews"));
   } else {
-    throw new Error("Assessment storage is not configured. Set ASSESSMENT_STORE=file|memory (see docs/CODEBASE_ASSESSMENT_API.md).");
+    throw new Error("Interview storage is not configured. Set the Supabase keys (see docs/SUPABASE.md).");
   }
   globalForStore.__ctrlLiveInterviewStore = store;
   return store;

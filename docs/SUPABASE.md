@@ -89,3 +89,18 @@ Google doesn't share the company or position, so `/auth/callback` sends new Goog
   and to record attempts; links are HMAC-signed with `INTERVIEW_LINK_SECRET`.
 - `proxy.ts` refreshes the session cookie on the pages that need it; pages and routes check the
   user with `supabase.auth.getUser()` before showing or changing anything.
+
+
+## What's stored where
+
+Everything lives in Supabase once its keys are set:
+
+- Accounts, company profiles, interview kits and candidate attempts: their own tables (`supabase/migrations/20261128000000_interview_kits.sql`).
+- Multiple-choice results: `kit_attempts.question_results` (`20261129000000_question_results.sql`).
+- Live interviews, codebase assessments and their candidate sessions (transcripts, scores, submitted code): `interview_records` and `interview_record_sessions` (`20261130000000_interview_records.sql`). Server-only: row-level security is on with no policies, so only the secret key can read them.
+
+Apply new migration files with:
+
+```bash
+npx supabase@3.4.0 db query --remote=ncvzvybbhtklzqoodlxz --yes -f supabase/migrations/<file>.sql
+```
