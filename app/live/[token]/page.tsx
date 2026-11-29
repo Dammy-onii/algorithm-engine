@@ -27,7 +27,7 @@ export default async function LiveInterviewCandidatePage({ params }: { params: P
         company={brief.company}
         interviewerName={brief.persona.name}
         durationMinutes={brief.durationMinutes}
-        camera={brief.camera ?? "optional"}
+        camera={brief.camera ?? "required"}
       />
     </main>
   );

@@ -41,7 +41,7 @@ const EMPTY: Draft = {
   mustCover: "",
   knowledge: "",
   doNotReveal: "",
-  camera: "optional",
+  camera: "required",
 };
 
 function fromDemo(): Draft {
@@ -58,7 +58,7 @@ function fromDemo(): Draft {
     mustCover: b.mustCover.join("\n"),
     knowledge: b.knowledgeBase.map((k) => `${k.title}\n${k.content}`).join("\n\n"),
     doNotReveal: "",
-    camera: b.camera ?? "optional",
+    camera: b.camera ?? "required",
   };
 }
 
@@ -240,8 +240,8 @@ export function LiveInterviewAuthorPage() {
             else in view. Checked in the candidate&apos;s browser; no video is stored. Adds about 1 cent per 10 minutes.
           </p>
           <select id="camera" className={`${input} mt-1`} value={draft.camera} onChange={(e) => set("camera", e.target.value as CameraSetting)}>
-            <option value="optional">Optional: the candidate chooses (recommended)</option>
-            <option value="required">Required: the candidate can&apos;t join without it</option>
+            <option value="required">Required: the candidate can&apos;t join without it (recommended)</option>
+            <option value="optional">Optional: the candidate chooses</option>
             <option value="off">Off: audio only</option>
           </select>
         </div>

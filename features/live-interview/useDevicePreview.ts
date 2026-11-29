@@ -13,8 +13,11 @@ export interface DevicePreview {
   error: string | null;
 }
 
-const HEARD_LEVEL = 0.12;
-const HEARD_MS = 600;
+/** Any sound clearly above the room's own background noise counts as the candidate speaking. */
+const MIN_SPEECH_LEVEL = 0.035;
+const OVER_NOISE = 2.5;
+/** Total time spent speaking (pauses between words don't reset it). */
+const HEARD_MS = 400;
 
 /**
  * The setup screen's microphone and camera preview: opens the chosen devices, lists
@@ -28,7 +31,7 @@ export function useDevicePreview({ enabled, video, micId, cameraId }: { enabled:
   const [level, setLevel] = useState(0);
   const [micHeard, setMicHeard] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const loudSince = useRef<number | null>(null);
+  const spokenMs = useRef(0);
 
   useEffect(() => {
     if (!enabled) return;
@@ -37,6 +40,7 @@ export function useDevicePreview({ enabled, video, micId, cameraId }: { enabled:
     let context: AudioContext | null = null;
     let frame = 0;
     let lastPush = 0;
+    let removeResume = () => {};
 
     (async () => {
       try {
@@ -55,20 +59,35 @@ export function useDevicePreview({ enabled, video, micId, cameraId }: { enabled:
         setCameras(devices.filter((d) => d.kind === "videoinput" && d.deviceId));
 
         context = new AudioContext();
+        // Browsers start audio paused until the page is clicked (always the case inside the
+        // interview link's frame), which leaves the meter silent: resume now and on any click or key.
+        const audio = context;
+        const resume = () => void audio.resume().catch(() => {});
+        resume();
+        window.addEventListener("pointerdown", resume);
+        window.addEventListener("keydown", resume);
+        removeResume = () => {
+          window.removeEventListener("pointerdown", resume);
+          window.removeEventListener("keydown", resume);
+        };
         const analyser = context.createAnalyser();
         analyser.fftSize = 1024;
         context.createMediaStreamSource(media).connect(analyser);
         const samples = new Float32Array(analyser.fftSize);
+        let noise = 0.02;
+        let last = performance.now();
         const tick = (now: number) => {
           analyser.getFloatTimeDomainData(samples);
           let energy = 0;
           for (const s of samples) energy += s * s;
           const value = Math.min(1, Math.sqrt(energy / samples.length) * 6);
-          if (value > HEARD_LEVEL) {
-            loudSince.current ??= now;
-            if (now - loudSince.current > HEARD_MS) setMicHeard(true);
-          } else {
-            loudSince.current = null;
+          const elapsed = Math.min(100, now - last);
+          last = now;
+          // Follow the background level down quickly and up slowly, so speech doesn't raise it.
+          noise = value < noise ? value : noise + (value - noise) * 0.002;
+          if (value > Math.max(MIN_SPEECH_LEVEL, noise * OVER_NOISE)) {
+            spokenMs.current += elapsed;
+            if (spokenMs.current >= HEARD_MS) setMicHeard(true);
           }
           if (now - lastPush > 100) {
             lastPush = now;
@@ -94,6 +113,7 @@ export function useDevicePreview({ enabled, video, micId, cameraId }: { enabled:
     return () => {
       cancelled = true;
       cancelAnimationFrame(frame);
+      removeResume();
       media?.getTracks().forEach((t) => t.stop());
       void context?.close();
     };

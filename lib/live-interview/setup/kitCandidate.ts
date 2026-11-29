@@ -72,3 +72,15 @@ export function readKitCandidate(): KitCandidate | null {
     return null;
   }
 }
+
+/** Message a part sends to the interview page (its parent frame) once it's submitted. */
+export const PART_DONE_MESSAGE = "ctrl:part-done";
+
+/** Tell the interview page this part is submitted, so it can mark it done and go back to the list. */
+export function notifyPartDone() {
+  try {
+    if (window.parent !== window) window.parent.postMessage({ type: PART_DONE_MESSAGE, path: window.location.pathname }, window.location.origin);
+  } catch {
+    // Not inside the interview page: nothing to tell.
+  }
+}

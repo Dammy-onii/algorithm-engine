@@ -11,6 +11,8 @@ import { supabaseAdmin } from "@/lib/supabase/server";
  */
 export interface KitRepository {
   createKit(kit: InterviewKit): Promise<void>;
+  /** Save a kit's edited title and stages. */
+  updateKit(kit: InterviewKit): Promise<void>;
   getKit(id: string): Promise<InterviewKit | undefined>;
   listKitsForOwner(ownerId: string): Promise<InterviewKit[]>;
   createAttempt(attempt: KitAttempt): Promise<void>;
@@ -66,6 +68,9 @@ export class FileKitRepository implements KitRepository {
     return items.filter((item): item is Awaited<T> & T => !!item);
   }
 
+  async updateKit(kit: InterviewKit) {
+    await this.write("kits", kit.id, kit);
+  }
   async createKit(kit: InterviewKit) {
     await this.write("kits", kit.id, kit);
   }
@@ -103,6 +108,9 @@ export class MemoryKitRepository implements KitRepository {
   kits = new Map<string, InterviewKit>();
   attempts = new Map<string, KitAttempt>();
   async createKit(kit: InterviewKit) {
+    this.kits.set(kit.id, structuredClone(kit));
+  }
+  async updateKit(kit: InterviewKit) {
     this.kits.set(kit.id, structuredClone(kit));
   }
   async getKit(id: string) {
@@ -201,6 +209,9 @@ export class SupabaseKitRepository implements KitRepository {
         created_at: new Date(kit.createdAt).toISOString(),
       }),
     );
+  }
+  async updateKit(kit: InterviewKit) {
+    check(await this.db.from("interview_kits").update({ title: kit.title, stages: kit.stages }).eq("id", kit.id));
   }
   async getKit(id: string) {
     const row = check(await this.db.from("interview_kits").select("*").eq("id", id).maybeSingle<KitRow>());

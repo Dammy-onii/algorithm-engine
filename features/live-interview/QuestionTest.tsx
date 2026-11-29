@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import { useKitCandidate, useStored, writeStored } from "@/lib/live-interview/setup/kitCandidate";
+import { notifyPartDone, useKitCandidate, useStored, writeStored } from "@/lib/live-interview/setup/kitCandidate";
 import type { PublicQuestion } from "@/lib/live-interview/setup/kitTypes";
 
 interface Props {
@@ -53,6 +53,7 @@ export function QuestionTest({ token, title, minutes, questions }: Props) {
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error ?? "We couldn't save your answers. Try again.");
       save({ ...progress, answers, submitted: true });
+      notifyPartDone();
     } catch (err) {
       setError(err instanceof Error ? err.message : "We couldn't save your answers. Try again.");
     } finally {
@@ -106,7 +107,7 @@ export function QuestionTest({ token, title, minutes, questions }: Props) {
   if (progress.submitted) {
     return (
       <Shell title={title}>
-        <Centered heading="Your answers are in" body="Thanks. Use the button at the top of the page to carry on to the next part." />
+        <Centered heading="Your answers are in" body="Thanks. Head back to your interview page to pick the next part." />
       </Shell>
     );
   }

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createLinkToken, verifyLinkToken } from "@/lib/assessment/server/link";
 
 const loadKitTokenFor = (kitId: string) => createLinkToken("kit-candidate", kitId);
-import { setAssessmentStore } from "@/lib/assessment/storage";
+import { getAssessmentStore, setAssessmentStore } from "@/lib/assessment/storage";
 import { MemoryAssessmentStore } from "@/lib/assessment/storage/memoryStore";
 
 import { candidateRows } from "@/lib/kits/dashboard";
@@ -13,6 +13,7 @@ import { MemoryLiveInterviewStore } from "../server/store";
 import { interviewCatalog } from "../setup/catalog";
 import {
   createInterviewKit,
+  updateKitSettings,
   finishAttempt,
   loadKit,
   loadQuestionStage,
@@ -71,6 +72,33 @@ describe("interview kits", () => {
     expect(interview?.brief.competencies.map((c) => c.weight)).toEqual([5, 3, 1]);
     expect(interview?.brief.competencies[0].lookFor[1]).toContain("All 20 points");
     expect(interview?.brief.knowledgeBase).toHaveLength(2);
+  });
+
+  it("saves the team's edits to the kit and the interviews behind it", async () => {
+    const catalog = interviewCatalog();
+    const code = catalog.find((i) => i.type === "codebase")!;
+    const sim = catalog.find((i) => i.type === "simulation")!;
+    const kit = await createInterviewKit(store, kits, owner, { company: "Clinicly", backstory: "Clinicly makes scheduling software.", items: [code.id, sim.id], live });
+    const liveStage = kit.stages.find((s) => s.type === "live")!;
+    expect((await store.getInterview(liveStage.refId))?.brief.camera).toBe("required");
+
+    const simStage = kit.stages.find((s) => s.type === "simulation")!;
+    const codeStage = kit.stages.find((s) => s.type === "codebase")!;
+    const updated = await updateKitSettings(kits, store, kit, {
+      title: "Clinicly backend interview",
+      stages: [
+        { refId: liveStage.refId, title: "Talk with Alex", minutes: 99, camera: "optional" },
+        { refId: simStage.refId, minutes: 12 },
+        { refId: codeStage.refId, minutes: 33 },
+      ],
+    });
+    expect(updated.title).toBe("Clinicly backend interview");
+    expect((await kits.getKit(kit.id))?.title).toBe("Clinicly backend interview");
+    const interview = await store.getInterview(liveStage.refId);
+    expect(interview?.brief).toMatchObject({ durationMinutes: 25, camera: "optional" });
+    expect(updated.stages.find((s) => s.type === "live")).toMatchObject({ title: "Talk with Alex", minutes: 25 });
+    expect(updated.stages.find((s) => s.type === "simulation")!.candidatePath).toMatch(/limit=12$/);
+    expect((await getAssessmentStore().getAssessment(codeStage.refId))?.settings.timeLimitMinutes).toBe(33);
   });
 
   it("rejects points outside 1–20", async () => {

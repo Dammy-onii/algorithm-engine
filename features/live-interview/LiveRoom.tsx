@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
-import { useKitCandidate } from "@/lib/live-interview/setup/kitCandidate";
+import { notifyPartDone, useKitCandidate } from "@/lib/live-interview/setup/kitCandidate";
 import { mergeRescore } from "@/lib/live-interview/scoring/shared";
 import type { CameraSetting, CameraSummary, Competency, IntegrityFlag, ScoreReport, TranscriptTurn } from "@/lib/live-interview/types";
 
@@ -29,7 +29,7 @@ interface Props {
 
 type Phase = "intro" | "call" | "saving" | "done";
 
-const READY_PHRASE = "I'm ready to begin my interview.";
+const READY_PHRASE = "Hello, I'm ready for my interview.";
 /** Average brightness (0–255) below which we suggest turning on a light. */
 const DARK_LEVEL = 60;
 
@@ -138,7 +138,7 @@ function CheckRow({ state, title, detail, badge, children }: { state: CheckState
 /* ---------------------------------------------------------------------------- room */
 
 /** The candidate's side of a live voice interview (also used for demos): setup checks, then a video-call style room. */
-export function LiveRoom({ mode, title, role, company, interviewerName, durationMinutes, camera: cameraSetting = "optional" }: Props) {
+export function LiveRoom({ mode, title, role, company, interviewerName, durationMinutes, camera: cameraSetting = "required" }: Props) {
   const [phase, setPhase] = useState<Phase>("intro");
   // Inside an interview kit the candidate already gave their name and email.
   const kitCandidate = useKitCandidate();
@@ -201,6 +201,7 @@ export function LiveRoom({ mode, title, role, company, interviewerName, duration
       try {
         if (mode.kind === "candidate") {
           if (sessionIdRef.current) await postJson(`${base}/${sessionIdRef.current}/finish`, result);
+          notifyPartDone();
         } else {
           setDemoResult(await postJson(`${base}/score`, { transcript: result.transcript, flags: result.flags, camera: result.camera }));
         }

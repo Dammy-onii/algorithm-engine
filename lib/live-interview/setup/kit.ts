@@ -8,6 +8,7 @@ import type { KitRepository } from "@/lib/kits/repository";
 
 import { createInterview } from "../server/service";
 import type { LiveInterviewStore } from "../server/store";
+import type { CameraSetting } from "../types";
 import { interviewCatalog } from "./catalog";
 
 import {
@@ -90,7 +91,7 @@ async function liveStage(store: LiveInterviewStore, live: LiveInput, company: st
       company,
       persona: { name: "Alex", tone: "friendly, professional and concise" },
       durationMinutes: live.durationMinutes,
-      camera: "optional",
+      camera: "required",
       competencies: live.grading.map((g) => ({
         name: g.name,
         weight: pointsToWeight(g.points),
@@ -364,4 +365,87 @@ export async function submitQuestionAnswers(kits: KitRepository, token: string, 
     at: Date.now(),
   };
   await kits.addQuestionResult(attempt.id, result);
+}
+
+/* ------------------------------------------------------------------ editing a kit */
+
+/** Time limits a team can set for each kind of part. Live calls are capped at 25 minutes. */
+export const STAGE_MINUTES: Record<KitStage["type"], { min: number; max: number }> = {
+  questions: { min: 3, max: 60 },
+  simulation: { min: 5, max: 180 },
+  codebase: { min: 5, max: 90 },
+  live: { min: 5, max: 25 },
+};
+
+export interface StageSettings {
+  refId: string;
+  type: KitStage["type"];
+  title: string;
+  minutes: number;
+  /** Live interviews only. */
+  camera?: CameraSetting;
+}
+
+/** What the settings page shows: each part's title and time limit, and the camera rule for live calls. */
+export async function kitSettings(kit: InterviewKit, live: LiveInterviewStore): Promise<StageSettings[]> {
+  return Promise.all(
+    kit.stages.map(async (stage) => {
+      const base = { refId: stage.refId, type: stage.type, title: stage.title, minutes: stage.minutes };
+      if (stage.type !== "live") return base;
+      const interview = await live.getInterview(stage.refId);
+      return { ...base, camera: interview?.brief.camera ?? "required" };
+    }),
+  );
+}
+
+const cleanTitle = (value: unknown, fallback: string) => {
+  const text = typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, 120) : "";
+  return text.length >= 3 ? text : fallback;
+};
+
+/**
+ * Save the team's edits: the name candidates see, and for each part its title, time limit
+ * and (live calls) camera rule. Applied to the kit and to the interview behind each part,
+ * so the next candidate gets the new settings. Candidates already mid-way keep their links.
+ */
+export async function updateKitSettings(
+  kits: KitRepository,
+  live: LiveInterviewStore,
+  kit: InterviewKit,
+  input: Record<string, unknown>,
+): Promise<InterviewKit> {
+  const edits = new Map<string, Record<string, unknown>>();
+  for (const raw of Array.isArray(input.stages) ? input.stages : []) {
+    if (raw && typeof raw === "object" && typeof (raw as { refId?: unknown }).refId === "string") edits.set((raw as { refId: string }).refId, raw as Record<string, unknown>);
+  }
+
+  const stages = await Promise.all(
+    kit.stages.map(async (stage) => {
+      const edit = edits.get(stage.refId);
+      if (!edit) return stage;
+      const bounds = STAGE_MINUTES[stage.type];
+      const asked = Math.round(Number(edit.minutes));
+      const minutes = Number.isFinite(asked) ? Math.min(bounds.max, Math.max(bounds.min, asked)) : stage.minutes;
+      const next: KitStage = { ...stage, title: cleanTitle(edit.title, stage.title), minutes };
+
+      if (stage.type === "simulation") next.candidatePath = stage.candidatePath.replace(/([?&]limit=)\d+/, `$1${minutes}`);
+      if (stage.type === "codebase") {
+        const store = getAssessmentStore();
+        const assessment = await store.getAssessment(stage.refId);
+        if (assessment) await store.createAssessment({ ...assessment, title: next.title, settings: { ...assessment.settings, timeLimitMinutes: minutes } });
+      }
+      if (stage.type === "live") {
+        const interview = await live.getInterview(stage.refId);
+        if (interview) {
+          const camera: CameraSetting = edit.camera === "off" || edit.camera === "optional" || edit.camera === "required" ? edit.camera : (interview.brief.camera ?? "required");
+          await live.createInterview({ ...interview, title: next.title, brief: { ...interview.brief, durationMinutes: minutes, camera } });
+        }
+      }
+      return next;
+    }),
+  );
+
+  const updated: InterviewKit = { ...kit, title: cleanTitle(input.title, kit.title), stages };
+  await kits.updateKit(updated);
+  return updated;
 }

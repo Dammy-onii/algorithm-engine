@@ -73,7 +73,7 @@ export function validateBrief(input: unknown): InterviewBrief {
   const mustCover = lines(raw.mustCover, "Required topics", 12);
   if (mustCover.length === 0) fail("Add at least one topic the agent must cover.");
 
-  const camera: CameraSetting = raw.camera === "off" || raw.camera === "required" ? raw.camera : "optional";
+  const camera: CameraSetting = raw.camera === "off" || raw.camera === "optional" ? raw.camera : "required";
 
   return {
     camera,

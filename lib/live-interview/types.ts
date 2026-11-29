@@ -34,7 +34,7 @@ export interface InterviewBrief {
   mustCover: string[];
   /** Things the agent must never tell the candidate. */
   doNotReveal: string[];
-  /** Whether the candidate's camera is used for integrity signals. Defaults to "optional". */
+  /** Whether the candidate's camera is used for integrity signals. Defaults to "required". */
   camera?: CameraSetting;
 }
 

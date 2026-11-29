@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { CompanyAuthForm } from "@/features/account/CompanyAuthForm";
+import { CopyButton } from "@/features/account/CopyLink";
 import { useSignedInUser } from "@/features/account/useSignedInUser";
 import { Nav } from "@/features/landing/components/Nav";
 import { Eyebrow } from "@/features/landing/components/primitives";
@@ -906,7 +907,7 @@ export function QuickSetupPage({ initialUrl, initialRole, initialMode = "website
             </p>
             <div className="mt-8 flex flex-col gap-2 sm:flex-row">
               <code className="block flex-1 break-all rounded-xl border border-line bg-line-soft px-4 py-3 text-sm">{origin}{created.candidatePath}</code>
-              <button type="button" className={primary} onClick={() => navigator.clipboard?.writeText(`${origin}${created.candidatePath}`)}>Copy link</button>
+              <CopyButton text={`${origin}${created.candidatePath}`} />
             </div>
             <ol className="mt-8 border-t border-line">
               {created.stages.map((stage, i) => (
@@ -1325,10 +1326,9 @@ export function QuickSetupPage({ initialUrl, initialRole, initialMode = "website
       )}
 
       {showAuth && (
-        <div className="fixed inset-0 z-50 overflow-y-auto overscroll-contain bg-black/40" role="dialog" aria-modal="true" aria-labelledby="auth-title">
-          <div className="flex min-h-full items-start justify-center px-3 py-6 sm:items-center sm:p-8">
-          <div className="w-full max-w-lg rounded-2xl bg-paper p-5 shadow-xl sm:p-7">
-            <div className="mb-4 flex items-start justify-between gap-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-3 py-6 sm:p-8" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+          <div className="flex max-h-full w-full max-w-lg flex-col overflow-hidden rounded-2xl bg-paper shadow-xl">
+            <div className="flex shrink-0 items-start justify-between gap-4 border-b border-line px-5 pt-5 pb-4 sm:px-7 sm:pt-7">
               <div>
                 <h2 id="auth-title" className="text-lg font-medium">Create your account to get the link</h2>
                 <p className="mt-1 text-sm text-ink-60">
@@ -1337,12 +1337,13 @@ export function QuickSetupPage({ initialUrl, initialRole, initialMode = "website
               </div>
               <button type="button" onClick={() => setShowAuth(false)} className="text-ink-40 hover:text-ink" aria-label="Close">✕</button>
             </div>
-            <CompanyAuthForm
-              defaults={{ company, website: result?.source.kind === "website" ? new URL(result.source.pages[0]).origin : url }}
-              next="/live/setup"
-              onSignedIn={() => void afterSignIn()}
-            />
-          </div>
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pt-4 pb-5 sm:px-7 sm:pb-7">
+              <CompanyAuthForm
+                defaults={{ company, website: result?.source.kind === "website" ? new URL(result.source.pages[0]).origin : url }}
+                next="/live/setup"
+                onSignedIn={() => void afterSignIn()}
+              />
+            </div>
           </div>
         </div>
       )}

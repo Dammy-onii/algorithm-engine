@@ -185,7 +185,12 @@ export default async function DashboardPage() {
                     </p>
                   </div>
                   <div className="w-full max-w-md">
-                    <p className="mb-1.5 text-xs text-ink-40">Candidate link</p>
+                    <div className="mb-1.5 flex items-baseline justify-between gap-3">
+                      <p className="text-xs text-ink-40">Candidate link</p>
+                      <Link href={`/dashboard/interviews/${kit.id}`} className="text-sm font-medium underline-offset-2 hover:underline">
+                        Settings →
+                      </Link>
+                    </div>
                     <CopyLink path={kitCandidatePath(kit.id)} />
                   </div>
                 </div>
