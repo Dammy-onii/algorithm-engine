@@ -1,5 +1,6 @@
 import { newId } from "@/lib/assessment/server/link";
 import { ServiceError } from "@/lib/assessment/server/service";
+import { assertOpen, kitPart } from "@/lib/kits/clock";
 
 import { scoreTranscript } from "../scoring";
 import { mergeRescore } from "../scoring/shared";
@@ -160,9 +161,42 @@ export interface StartedCall {
 export async function startCall(
   store: LiveInterviewStore,
   interviewId: string,
-  input: { name?: unknown; email?: unknown; sessionId?: unknown; camera?: unknown },
+  input: { name?: unknown; email?: unknown; sessionId?: unknown; camera?: unknown; attemptToken?: unknown },
 ): Promise<StartedCall> {
   const interview = await loadInterview(store, interviewId);
+
+  // Opened from an interview link: every candidate gets their own call, inside their time.
+  const part = await kitPart(input.attemptToken, (stage) => stage.type === "live" && stage.refId === interviewId);
+  if (part) {
+    assertOpen(part);
+    const sessions = await store.listSessions(interviewId);
+    let session = sessions.find((s) => s.attemptId === part.attempt.id);
+    if (session && session.status !== "in_progress") throw new ServiceError("already_submitted", "You've already done this interview.");
+    if (!session) {
+      session = {
+        id: newId(16),
+        interviewId,
+        candidate: { name: part.attempt.candidateName, email: part.attempt.candidateEmail },
+        startedAt: Date.now(),
+        status: "in_progress",
+        transcript: [],
+        notes: [],
+        attemptId: part.attempt.id,
+        competencies: interview.brief.competencies,
+        grading: part.stage.grading?.map((g) => ({ name: g.name, points: g.points })),
+      };
+      await store.saveSession(session);
+    }
+    // The interviewer wraps up before the whole interview's time runs out.
+    const minutesLeft = Math.max(1, Math.floor((part.deadlineAt - Date.now()) / 60_000));
+    return {
+      sessionId: session.id,
+      durationMinutes: Math.min(interview.brief.durationMinutes, minutesLeft),
+      mustCover: interview.brief.mustCover,
+      credentials: await createLiveCredentials(interview.brief, { camera: cameraAllowed(interview.brief, input.camera) }),
+    };
+  }
+
   const existing = (await store.listSessions(interviewId))[0];
   let session: LiveSession;
 
@@ -194,6 +228,11 @@ export async function startCall(
     mustCover: interview.brief.mustCover,
     credentials: await createLiveCredentials(interview.brief, { camera: cameraAllowed(interview.brief, input.camera) }),
   };
+}
+
+/** Score against the criteria the call started with, even if the team edited them since. */
+function briefFor(interview: LiveInterview, session: LiveSession): InterviewBrief {
+  return session.competencies?.length ? { ...interview.brief, competencies: session.competencies } : interview.brief;
 }
 
 async function loadOpenSession(store: LiveInterviewStore, interviewId: string, sessionId: string) {
@@ -228,7 +267,8 @@ export async function rescoreCall(store: LiveInterviewStore, interviewId: string
   const session = await store.getSession(interviewId, sessionId);
   if (!session) throw new ServiceError("not_found", "Session not found.");
   if (session.status === "in_progress") fail("This call has not finished yet.");
-  session.report = mergeRescore(interview.brief, session.report, await scoreTranscript(interview.brief, session.transcript, session.flags ?? [], session.camera));
+  const brief = briefFor(interview, session);
+  session.report = mergeRescore(brief, session.report, await scoreTranscript(brief, session.transcript, session.flags ?? [], session.camera));
   session.status = "scored";
   await store.saveSession(session);
   return session;
@@ -250,7 +290,7 @@ export async function finishCall(
   session.status = "ended";
   await store.saveSession(session); // keep the transcript even if scoring fails
 
-  session.report = await scoreTranscript(interview.brief, session.transcript, session.flags, session.camera);
+  session.report = await scoreTranscript(briefFor(interview, session), session.transcript, session.flags, session.camera);
   session.status = "scored";
   await store.saveSession(session);
   return session;

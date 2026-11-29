@@ -10,7 +10,7 @@ import type { FileMap, PublicAssessment } from "@/lib/assessment/types";
 import { Brief } from "./Brief";
 import { collectProjectFiles } from "./collect";
 import { WorkspaceShell } from "./WorkspaceShell";
-import { useKitCandidate } from "@/lib/live-interview/setup/kitCandidate";
+import { readKitCandidate, useKitCandidate } from "@/lib/live-interview/setup/kitCandidate";
 
 interface SessionView {
   sessionId: string;
@@ -45,7 +45,7 @@ export function AssessmentWorkspace({ token, assessment }: { token: string; asse
       const saved = localStorage.getItem(storageKey(token));
       if (!saved) { setStage("intro"); return; }
       try {
-        const view = await api<SessionView>(`/api/assessments/${token}/sessions`, { method: "POST", body: JSON.stringify({ sessionId: saved }) });
+        const view = await api<SessionView>(`/api/assessments/${token}/sessions`, { method: "POST", body: JSON.stringify({ sessionId: saved, attemptToken: readKitCandidate()?.attemptToken }) });
         setSession(view);
         setStage("working");
       } catch (error) {
@@ -59,7 +59,7 @@ export function AssessmentWorkspace({ token, assessment }: { token: string; asse
   }, [token]);
 
   async function start(name: string, email: string) {
-    const view = await api<SessionView>(`/api/assessments/${token}/sessions`, { method: "POST", body: JSON.stringify({ name, email }) });
+    const view = await api<SessionView>(`/api/assessments/${token}/sessions`, { method: "POST", body: JSON.stringify({ name, email, attemptToken: readKitCandidate()?.attemptToken }) });
     localStorage.setItem(storageKey(token), view.sessionId);
     setSession(view);
     setStage("working");

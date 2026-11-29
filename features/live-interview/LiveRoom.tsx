@@ -177,7 +177,7 @@ export function LiveRoom({ mode, title, role, company, interviewerName, duration
     const camera = cameraOnRef.current;
     if (mode.kind === "demo") return postJson<CallSetup>(base, { camera });
     const saved = sessionIdRef.current ?? readSavedSession(mode.token);
-    const data = await postJson<CallSetup & { sessionId: string }>(base, { name, email, sessionId: saved, camera });
+    const data = await postJson<CallSetup & { sessionId: string }>(base, { name, email, sessionId: saved, camera, attemptToken: kitCandidate?.attemptToken });
     sessionIdRef.current = data.sessionId;
     try {
       localStorage.setItem(sessionKey(mode.token), data.sessionId);
@@ -185,7 +185,7 @@ export function LiveRoom({ mode, title, role, company, interviewerName, duration
       // private mode: reconnecting after a reload won't be possible, the call still works
     }
     return data;
-  }, [mode, base, name, email]);
+  }, [mode, base, name, email, kitCandidate?.attemptToken]);
 
   const onCheckpoint = useCallback(
     (result: CallResult) => {

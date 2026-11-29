@@ -191,4 +191,10 @@ export interface LiveSession {
   flags?: IntegrityFlag[];
   camera?: CameraSummary;
   report?: ScoreReport;
+  /** The interview-link attempt this call belongs to (kits). */
+  attemptId?: string;
+  /** The criteria as they were when the call started, so later edits don't relabel old scores. */
+  competencies?: Competency[];
+  /** Their points too (1–20 each, same order). */
+  grading?: { name: string; points: number }[];
 }

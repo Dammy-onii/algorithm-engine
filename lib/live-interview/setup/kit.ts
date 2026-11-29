@@ -4,11 +4,15 @@ import { createLinkToken, newId, verifyLinkToken } from "@/lib/assessment/server
 import { createAssessment, ServiceError } from "@/lib/assessment/server/service";
 import { getAssessmentStore } from "@/lib/assessment/storage";
 import { createInterviewAssignmentId } from "@/lib/interview/server/assignmentToken";
+import { assertOpen, attemptClosed, clockView, deadlineOf, kitMinutes } from "@/lib/kits/clock";
 import type { KitRepository } from "@/lib/kits/repository";
 
 import { createInterview } from "../server/service";
 import type { LiveInterviewStore } from "../server/store";
-import type { CameraSetting } from "../types";
+import type { CameraSetting, Competency } from "../types";
+import { supabaseConfigured } from "@/lib/supabase/config";
+import { supabaseAdmin } from "@/lib/supabase/server";
+
 import { interviewCatalog } from "./catalog";
 
 import {
@@ -18,6 +22,7 @@ import {
   type InterviewKit,
   type KitAttempt,
   type KitStage,
+  type LiveCriterion,
   type PublicKitStage,
   type PublicQuestion,
   type Question,
@@ -53,10 +58,9 @@ interface LiveInput {
   grading: { name: string; points: number; checks: string; fullMarks: string; partialMarks: string; lookFor: string[]; redFlags: string[] }[];
 }
 
-function readLive(raw: unknown): LiveInput | null {
-  if (!raw || typeof raw !== "object") return null;
-  const r = raw as Record<string, unknown>;
-  const grading = (Array.isArray(r.grading) ? r.grading : []).map((g) => {
+/** Validate the live interview's criteria: 1–12 of them, each worth 1–20 points. */
+export function readGrading(raw: unknown): LiveInput["grading"] {
+  const grading = (Array.isArray(raw) ? raw : []).map((g) => {
     const item = (g ?? {}) as Record<string, unknown>;
     return {
       name: str(item.name, 80),
@@ -72,6 +76,28 @@ function readLive(raw: unknown): LiveInput | null {
   if (grading.length > MAX_TRAITS) fail(`The live interview can check at most ${MAX_TRAITS} things.`);
   const outOfRange = grading.find((g) => g.points < MIN_POINTS || g.points > MAX_POINTS);
   if (outOfRange) fail(`"${outOfRange.name}" needs between ${MIN_POINTS} and ${MAX_POINTS} points.`);
+  return grading;
+}
+
+/** What the live scorer reads for each criterion: its weight and what earns the points. */
+export function competenciesFrom(grading: LiveInput["grading"]): Omit<Competency, "id">[] {
+  return grading.map((g) => ({
+    name: g.name,
+    weight: pointsToWeight(g.points),
+    lookFor: [
+      g.checks && `What this checks: ${g.checks}`,
+      g.fullMarks && `All ${g.points} points: ${g.fullMarks}`,
+      g.partialMarks && `About half points: ${g.partialMarks}`,
+      ...g.lookFor,
+    ].filter(Boolean),
+    redFlags: g.redFlags,
+  }));
+}
+
+function readLive(raw: unknown): LiveInput | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const grading = readGrading(r.grading);
   return {
     title: str(r.title, 120),
     role: str(r.role, 160),
@@ -92,17 +118,7 @@ async function liveStage(store: LiveInterviewStore, live: LiveInput, company: st
       persona: { name: "Alex", tone: "friendly, professional and concise" },
       durationMinutes: live.durationMinutes,
       camera: "required",
-      competencies: live.grading.map((g) => ({
-        name: g.name,
-        weight: pointsToWeight(g.points),
-        lookFor: [
-          g.checks && `What this checks: ${g.checks}`,
-          g.fullMarks && `All ${g.points} points: ${g.fullMarks}`,
-          g.partialMarks && `About half points: ${g.partialMarks}`,
-          ...g.lookFor,
-        ].filter(Boolean),
-        redFlags: g.redFlags,
-      })),
+      competencies: competenciesFrom(live.grading),
       mustCover: live.mustCover,
       knowledgeBase: [
         { title: `About ${company}`, content: backstory },
@@ -113,7 +129,7 @@ async function liveStage(store: LiveInterviewStore, live: LiveInput, company: st
   return {
     type: "live",
     refId: interview.id,
-    grading: live.grading.map((g) => ({ name: g.name, points: g.points })),
+    grading: live.grading,
     title: interview.title,
     difficulty: live.difficulty,
     minutes: interview.brief.durationMinutes,
@@ -292,9 +308,33 @@ export async function startAttempt(kits: KitRepository, kitToken: string, input:
   const email = str(input.email, 200).toLowerCase();
   if (name.length < 2) fail("Enter your name.");
   if (!EMAIL.test(email)) fail("Enter a valid email address.");
-  const attempt: KitAttempt = { id: newId(12), kitId: kit.id, candidateName: name, candidateEmail: email, startedAt: Date.now(), simulationResults: [], questionResults: [] };
+  // The same person coming back (another browser, cleared data) picks up their attempt and its clock.
+  const existing = (await kits.listAttempts(kit.id)).find((a) => a.candidateEmail.toLowerCase() === email);
+  if (existing) {
+    return { attemptToken: createLinkToken("kit-attempt", existing.id), name: existing.candidateName, email: existing.candidateEmail, resumed: true, ...clockView(existing, kit) };
+  }
+  const startedAt = Date.now();
+  const attempt: KitAttempt = {
+    id: newId(12),
+    kitId: kit.id,
+    candidateName: name,
+    candidateEmail: email,
+    startedAt,
+    deadlineAt: startedAt + kitMinutes(kit) * 60_000,
+    simulationResults: [],
+    questionResults: [],
+  };
   await kits.createAttempt(attempt);
-  return { attemptToken: createLinkToken("kit-attempt", attempt.id), name, email };
+  return { attemptToken: createLinkToken("kit-attempt", attempt.id), name, email, resumed: false, ...clockView(attempt, kit) };
+}
+
+/** The clock and status for a candidate's attempt, so the browser can't drift or reset it. */
+export async function attemptStatus(kits: KitRepository, attemptToken: string) {
+  const id = verifyLinkToken("kit-attempt", attemptToken);
+  const attempt = id ? await kits.getAttempt(id) : undefined;
+  const kit = attempt && (await kits.getKit(attempt.kitId));
+  if (!attempt || !kit) throw new ServiceError("not_found", "Attempt not found.");
+  return clockView(attempt, kit);
 }
 
 export async function finishAttempt(kits: KitRepository, attemptToken: string) {
@@ -315,7 +355,9 @@ export async function recordSimulationResult(
   if (!id) return;
   const attempt = await kits.getAttempt(id);
   const kit = attempt && (await kits.getKit(attempt.kitId));
-  if (!kit?.stages.some((s) => s.challengeIds?.includes(challengeId))) return;
+  if (!attempt || !kit?.stages.some((s) => s.challengeIds?.includes(challengeId))) return;
+  // After the interview's time is up, new results don't count.
+  if (attemptClosed(attempt, kit)) return;
   await kits.addSimulationResult(id, {
     challengeId,
     passed: report.passed,
@@ -349,6 +391,7 @@ export async function submitQuestionAnswers(kits: KitRepository, token: string, 
   const attemptId = typeof input.attemptToken === "string" ? verifyLinkToken("kit-attempt", input.attemptToken) : undefined;
   const attempt = attemptId ? await kits.getAttempt(attemptId) : undefined;
   if (!attempt || attempt.kitId !== found.kit.id) throw new ServiceError("invalid", "Open this test from your interview link.");
+  assertOpen({ attempt, kit: found.kit, stage: found.stage, deadlineAt: deadlineOf(attempt, found.kit) });
   const questions = found.stage.questions!;
   const raw = Array.isArray(input.answers) ? input.answers : [];
   const answers = questions.map((q, i) => {
@@ -377,24 +420,35 @@ export const STAGE_MINUTES: Record<KitStage["type"], { min: number; max: number 
   live: { min: 5, max: 25 },
 };
 
-export interface StageSettings {
+/** A part as the editor shows it: settings, plus its questions or live details. Owner-only (includes answers). */
+export interface EditorStage {
   refId: string;
   type: KitStage["type"];
   title: string;
   minutes: number;
-  /** Live interviews only. */
-  camera?: CameraSetting;
+  difficulty: Difficulty;
+  summary: string;
+  bounds: { min: number; max: number };
+  challengeCount?: number;
+  questions?: Question[];
+  live?: LiveDetails;
 }
 
-/** What the settings page shows: each part's title and time limit, and the camera rule for live calls. */
-export async function kitSettings(kit: InterviewKit, live: LiveInterviewStore): Promise<StageSettings[]> {
+/** Everything the interview editor needs, in the kit's order. */
+export async function editorStages(kit: InterviewKit, live: LiveInterviewStore): Promise<EditorStage[]> {
   return Promise.all(
-    kit.stages.map(async (stage) => {
-      const base = { refId: stage.refId, type: stage.type, title: stage.title, minutes: stage.minutes };
-      if (stage.type !== "live") return base;
-      const interview = await live.getInterview(stage.refId);
-      return { ...base, camera: interview?.brief.camera ?? "required" };
-    }),
+    kit.stages.map(async (stage) => ({
+      refId: stage.refId,
+      type: stage.type,
+      title: stage.title,
+      minutes: stage.minutes,
+      difficulty: stage.difficulty,
+      summary: stage.summary,
+      bounds: STAGE_MINUTES[stage.type],
+      ...(stage.challengeIds ? { challengeCount: stage.challengeIds.length } : {}),
+      ...(stage.type === "questions" ? { questions: stage.questions ?? [] } : {}),
+      ...(stage.type === "live" ? { live: await liveDetails(stage, live) } : {}),
+    })),
   );
 }
 
@@ -403,49 +457,159 @@ const cleanTitle = (value: unknown, fallback: string) => {
   return text.length >= 3 ? text : fallback;
 };
 
+const clampMinutes = (type: KitStage["type"], value: unknown, fallback: number) => {
+  const bounds = STAGE_MINUTES[type];
+  const asked = Math.round(Number(value));
+  return Number.isFinite(asked) ? Math.min(bounds.max, Math.max(bounds.min, asked)) : fallback;
+};
+
+const SCENARIO_TITLE = "The situation for this interview (hypothetical)";
+
+/** The live interview as the team edits it: role, focus areas, situation and criteria. */
+export interface LiveDetails {
+  role: string;
+  scenario: string;
+  mustCover: string[];
+  camera: CameraSetting;
+  grading: LiveCriterion[];
+}
+
+/** Criteria with their full wording; older kits only kept names and points, so read the rest back from the brief. */
+function criteriaFor(stage: KitStage, competencies: Competency[]): LiveCriterion[] {
+  return competencies.map((c, i) => {
+    const kept = stage.grading?.[i];
+    if (kept?.checks !== undefined || kept?.lookFor !== undefined) return kept;
+    const pick = (prefix: RegExp) => c.lookFor.find((l) => prefix.test(l))?.replace(prefix, "").trim() ?? "";
+    return {
+      name: kept?.name ?? c.name,
+      points: kept?.points ?? c.weight * 4,
+      checks: pick(/^What this checks:/),
+      fullMarks: pick(/^All \d+ points:/),
+      partialMarks: pick(/^About half points:/),
+      lookFor: c.lookFor.filter((l) => !/^(What this checks:|All \d+ points:|About half points:)/.test(l)),
+      redFlags: c.redFlags,
+    };
+  });
+}
+
+/** Everything about a live part the team can edit. */
+export async function liveDetails(stage: KitStage, live: LiveInterviewStore): Promise<LiveDetails | undefined> {
+  const interview = await live.getInterview(stage.refId);
+  if (!interview) return undefined;
+  const { brief } = interview;
+  return {
+    role: brief.role,
+    scenario: brief.knowledgeBase.find((k) => k.title === SCENARIO_TITLE)?.content ?? "",
+    mustCover: brief.mustCover,
+    camera: brief.camera ?? "required",
+    grading: criteriaFor(stage, brief.competencies),
+  };
+}
+
+/** The company write-up saved with the kit's company profile, for new live interviews and questions. */
+export async function kitBackstory(kit: InterviewKit, live: LiveInterviewStore): Promise<string> {
+  for (const stage of kit.stages) {
+    if (stage.type !== "live") continue;
+    const about = (await live.getInterview(stage.refId))?.brief.knowledgeBase.find((k) => k.title.startsWith("About "))?.content;
+    if (about) return about;
+  }
+  if (kit.companyProfileId && supabaseConfigured()) {
+    const { data } = await supabaseAdmin().from("company_profiles").select("backstory").eq("id", kit.companyProfileId).maybeSingle<{ backstory: string }>();
+    if (data?.backstory) return data.backstory;
+  }
+  return `${kit.company}.`;
+}
+
+async function applyLiveEdit(live: LiveInterviewStore, stage: KitStage, minutes: number, raw: Record<string, unknown>): Promise<KitStage> {
+  const interview = await live.getInterview(stage.refId);
+  if (!interview) return stage;
+  const edit = (raw.live && typeof raw.live === "object" ? raw.live : {}) as Record<string, unknown>;
+  const grading = edit.grading !== undefined ? readGrading(edit.grading) : undefined;
+  const camera: CameraSetting = raw.camera === "off" || raw.camera === "optional" || raw.camera === "required" ? raw.camera : (interview.brief.camera ?? "required");
+  const scenario = edit.scenario !== undefined ? str(edit.scenario, 8000) : undefined;
+  const brief = {
+    ...interview.brief,
+    durationMinutes: minutes,
+    camera,
+    role: str(edit.role, 160) || interview.brief.role,
+    mustCover: edit.mustCover !== undefined ? list(edit.mustCover, 12) : interview.brief.mustCover,
+    competencies: grading ? competenciesFrom(grading).map((c, i) => ({ ...c, id: `c${i + 1}` })) : interview.brief.competencies,
+    knowledgeBase:
+      scenario === undefined
+        ? interview.brief.knowledgeBase
+        : [...interview.brief.knowledgeBase.filter((k) => k.title !== SCENARIO_TITLE), ...(scenario ? [{ title: SCENARIO_TITLE, content: scenario }] : [])],
+  };
+  const title = cleanTitle(raw.title, stage.title);
+  await live.createInterview({ ...interview, title, brief });
+  return { ...stage, title, minutes, ...(grading ? { grading } : {}) };
+}
+
 /**
- * Save the team's edits: the name candidates see, and for each part its title, time limit
- * and (live calls) camera rule. Applied to the kit and to the interview behind each part,
- * so the next candidate gets the new settings. Candidates already mid-way keep their links.
+ * Save the team's edits to an interview: its name, which parts it has (add from the library,
+ * add a test or a live interview, remove), and each part's settings, questions and live
+ * criteria. Applied to the kit and to the interview behind each part, so the next candidate
+ * gets the new version; live calls already started are scored on the criteria they began with.
  */
-export async function updateKitSettings(
+export async function updateKit(
   kits: KitRepository,
   live: LiveInterviewStore,
   kit: InterviewKit,
   input: Record<string, unknown>,
 ): Promise<InterviewKit> {
-  const edits = new Map<string, Record<string, unknown>>();
-  for (const raw of Array.isArray(input.stages) ? input.stages : []) {
-    if (raw && typeof raw === "object" && typeof (raw as { refId?: unknown }).refId === "string") edits.set((raw as { refId: string }).refId, raw as Record<string, unknown>);
-  }
+  const rows = (Array.isArray(input.stages) ? input.stages : []).filter((r): r is Record<string, unknown> => !!r && typeof r === "object");
+  const byRef = new Map(kit.stages.map((stage) => [stage.refId, stage]));
+  const kept: KitStage[] = [];
+  const catalog = new Map(interviewCatalog().map((item) => [item.id, item]));
+  const addItems: CatalogItem[] = [];
+  const added: KitStage[] = [];
 
-  const stages = await Promise.all(
-    kit.stages.map(async (stage) => {
-      const edit = edits.get(stage.refId);
-      if (!edit) return stage;
-      const bounds = STAGE_MINUTES[stage.type];
-      const asked = Math.round(Number(edit.minutes));
-      const minutes = Number.isFinite(asked) ? Math.min(bounds.max, Math.max(bounds.min, asked)) : stage.minutes;
-      const next: KitStage = { ...stage, title: cleanTitle(edit.title, stage.title), minutes };
-
-      if (stage.type === "simulation") next.candidatePath = stage.candidatePath.replace(/([?&]limit=)\d+/, `$1${minutes}`);
-      if (stage.type === "codebase") {
+  for (const raw of rows) {
+    const existing = typeof raw.refId === "string" ? byRef.get(raw.refId) : undefined;
+    if (existing) {
+      const minutes = clampMinutes(existing.type, raw.minutes, existing.minutes);
+      let next: KitStage = { ...existing, title: cleanTitle(raw.title, existing.title), minutes };
+      if (existing.type === "simulation") next.candidatePath = existing.candidatePath.replace(/([?&]limit=)\d+/, `$1${minutes}`);
+      if (existing.type === "codebase") {
         const store = getAssessmentStore();
-        const assessment = await store.getAssessment(stage.refId);
+        const assessment = await store.getAssessment(existing.refId);
         if (assessment) await store.createAssessment({ ...assessment, title: next.title, settings: { ...assessment.settings, timeLimitMinutes: minutes } });
       }
-      if (stage.type === "live") {
-        const interview = await live.getInterview(stage.refId);
-        if (interview) {
-          const camera: CameraSetting = edit.camera === "off" || edit.camera === "optional" || edit.camera === "required" ? edit.camera : (interview.brief.camera ?? "required");
-          await live.createInterview({ ...interview, title: next.title, brief: { ...interview.brief, durationMinutes: minutes, camera } });
-        }
+      if (existing.type === "questions" && raw.questions !== undefined) {
+        const test = readQuestions({ questions: raw.questions, minutes, title: next.title, difficulty: existing.difficulty });
+        if (!test) fail(`"${next.title}" needs at least one question.`);
+        next = { ...next, questions: test.questions, summary: `${test.questions.length} multiple-choice questions, timed.` };
       }
-      return next;
-    }),
-  );
+      if (existing.type === "live") next = await applyLiveEdit(live, next, minutes, raw);
+      kept.push(next);
+      continue;
+    }
+    if (raw.add === "catalog" && typeof raw.id === "string") {
+      const item = catalog.get(raw.id) ?? fail(`'${raw.id}' isn't an interview we offer.`);
+      addItems.push({ ...item, minutes: clampMinutes(item.type, raw.minutes, item.minutes) });
+    } else if (raw.add === "questions") {
+      const test = readQuestions({ ...raw, difficulty: raw.difficulty ?? "easy" });
+      if (!test) fail("Add at least one question to the new test.");
+      added.push(questionsStage(kit.id, { ...test, minutes: clampMinutes("questions", raw.minutes, test.minutes) }));
+    } else if (raw.add === "live") {
+      const details = readLive({ ...raw, durationMinutes: clampMinutes("live", raw.minutes, 20), title: cleanTitle(raw.title, `${str(raw.role, 120) || "Live"} interview`) });
+      if (!details) fail("Fill in the live interview.");
+      if (!details.role) fail("Add the role the live interview is for.");
+      const stage = await liveStage(live, details, kit.company, await kitBackstory(kit, live));
+      if (raw.camera === "off" || raw.camera === "optional") {
+        const interview = await live.getInterview(stage.refId);
+        if (interview) await live.createInterview({ ...interview, brief: { ...interview.brief, camera: raw.camera } });
+      }
+      added.push(stage);
+    }
+  }
 
-  const updated: InterviewKit = { ...kit, title: cleanTitle(input.title, kit.title), stages };
+  added.push(...simulationStages(addItems.filter((item) => item.type === "simulation")));
+  added.push(...(await Promise.all(addItems.filter((item) => item.type === "codebase").map(codebaseStage))));
+  const stages = [...kept, ...added];
+  if (stages.length === 0) fail("An interview needs at least one part.");
+  if (stages.filter((s) => s.type === "live").length > 1) fail("An interview can have one live interview.");
+
+  const updated: InterviewKit = { ...kit, title: cleanTitle(input.title, kit.title), stages: [...kept, ...added.sort(compareStages)] };
   await kits.updateKit(updated);
   return updated;
 }

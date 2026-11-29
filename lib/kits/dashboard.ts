@@ -3,6 +3,8 @@ import type { InterviewKit, KitAttempt, KitStage, KitStageType } from "@/lib/liv
 import type { LiveSession } from "@/lib/live-interview/types";
 import { verdict } from "@/lib/live-interview/verdict";
 
+import { DEADLINE_GRACE_MS, deadlineOf } from "./clock";
+
 /**
  * What the dashboard shows for each candidate on each part of a kit, in plain
  * words, with points where the hiring team set them.
@@ -39,12 +41,17 @@ export interface CandidateRow {
   email: string;
   startedAt: number;
   finishedAt?: number;
+  /** True when their time ran out before they pressed Finish. */
+  timedOut: boolean;
+  deadlineAt: number;
   parts: PartResult[];
   outcome: Outcome;
 }
 
-/** Across every part: any fail fails; anything unfinished is pending; anything unsure needs review. */
+/** Across every part: still taking it is pending; then any fail fails; anything unfinished or unsure needs review. */
 export function overallOutcome(parts: PartResult[], finished: boolean): Outcome {
+  // Still taking it: don't call it before they're done.
+  if (!finished && parts.some((p) => p.outcome === "pending")) return "pending";
   if (parts.some((p) => p.outcome === "failed")) return "failed";
   if (parts.some((p) => p.outcome === "pending")) return finished ? "review" : "pending";
   if (parts.some((p) => p.outcome === "review")) return "review";
@@ -60,11 +67,17 @@ export interface StageSessions {
 const sameEmail = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 const latest = <T extends { startedAt: number }>(items: T[]) => items.sort((a, b) => b.startedAt - a.startedAt)[0];
 
+/** The candidate's session for a part: tied to their attempt, or (older sessions) matched by email. */
+export function sessionFor<T extends { startedAt: number; attemptId?: string; candidate: { email: string } }>(sessions: T[], attempt: KitAttempt): T | undefined {
+  return sessions.find((s) => s.attemptId === attempt.id) ?? latest(sessions.filter((s) => !s.attemptId && sameEmail(s.candidate.email, attempt.candidateEmail)));
+}
+
 /** Points earned in a live interview: each trait's 1–5 combined score as a share of its points. */
 export function livePoints(stage: KitStage, session: LiveSession): { earned: number; available: number } | undefined {
-  if (!stage.grading?.length || !session.report) return undefined;
-  const available = stage.grading.reduce((sum, g) => sum + g.points, 0);
-  const earned = stage.grading.reduce((sum, g, i) => {
+  const grading = session.grading ?? stage.grading;
+  if (!grading?.length || !session.report) return undefined;
+  const available = grading.reduce((sum, g) => sum + g.points, 0);
+  const earned = grading.reduce((sum, g, i) => {
     const combined = session.report!.combined.find((c) => c.competencyId === `c${i + 1}`);
     return sum + (combined?.average ? (combined.average / 5) * g.points : 0);
   }, 0);
@@ -106,7 +119,7 @@ function simulationPart(stage: KitStage, attempt: KitAttempt): PartResult {
 
 function codebasePart(stage: KitStage, attempt: KitAttempt, sessions: Session[]): PartResult {
   const base = { type: stage.type, title: stage.title };
-  const session = latest(sessions.filter((s) => sameEmail(s.candidate.email, attempt.candidateEmail)));
+  const session = sessionFor(sessions, attempt);
   if (!session) return { ...base, status: "not_started", outcome: "pending", headline: "Not started" };
   if (session.status === "in_progress") return { ...base, status: "in_progress", outcome: "pending", headline: "Working on it", sessionId: session.id };
   const tests = session.hiddenTestResult;
@@ -132,7 +145,7 @@ function liveOutcome(overall: number | null): Outcome {
 
 function livePart(stage: KitStage, attempt: KitAttempt, sessions: LiveSession[]): PartResult {
   const base = { type: stage.type, title: stage.title };
-  const session = latest(sessions.filter((s) => sameEmail(s.candidate.email, attempt.candidateEmail)));
+  const session = sessionFor(sessions, attempt);
   if (!session) return { ...base, status: "not_started", outcome: "pending", headline: "Not started" };
   if (session.status === "in_progress") return { ...base, status: "in_progress", outcome: "pending", headline: "In the call", sessionId: session.id };
   if (session.status === "ended" || !session.report) {
@@ -150,7 +163,7 @@ function livePart(stage: KitStage, attempt: KitAttempt, sessions: LiveSession[])
   };
 }
 
-export function candidateRows(kit: InterviewKit, attempts: KitAttempt[], sessions: StageSessions): CandidateRow[] {
+export function candidateRows(kit: InterviewKit, attempts: KitAttempt[], sessions: StageSessions, now = Date.now()): CandidateRow[] {
   return attempts
     .slice()
     .sort((a, b) => b.startedAt - a.startedAt)
@@ -164,14 +177,19 @@ export function candidateRows(kit: InterviewKit, attempts: KitAttempt[], session
             ? codebasePart(stage, attempt, sessions.codebase.get(stage.refId) ?? [])
             : livePart(stage, attempt, sessions.live.get(stage.refId) ?? []),
       );
+      const deadlineAt = deadlineOf(attempt, kit);
+      const timedOut = !attempt.finishedAt && now > deadlineAt + DEADLINE_GRACE_MS;
+      const finishedAt = attempt.finishedAt ?? (timedOut ? deadlineAt : undefined);
       return {
         attemptId: attempt.id,
         name: attempt.candidateName,
         email: attempt.candidateEmail,
         startedAt: attempt.startedAt,
-        finishedAt: attempt.finishedAt,
+        finishedAt,
+        timedOut,
+        deadlineAt,
         parts,
-        outcome: overallOutcome(parts, Boolean(attempt.finishedAt)),
+        outcome: overallOutcome(parts, Boolean(finishedAt)),
       };
     });
 }

@@ -49,6 +49,21 @@ export interface QuestionResult {
   at: number;
 }
 
+/** One thing a live interview is scored on, as the hiring team wrote it. */
+export interface LiveCriterion {
+  name: string;
+  /** 1–20. */
+  points: number;
+  /** What this checks, in one line. */
+  checks?: string;
+  /** What earns all the points. */
+  fullMarks?: string;
+  /** What earns about half. */
+  partialMarks?: string;
+  lookFor?: string[];
+  redFlags?: string[];
+}
+
 export interface KitStage {
   type: KitStageType;
   /** The interview behind this stage: live interview id, assessment id, or simulation assignment id. */
@@ -58,7 +73,7 @@ export interface KitStage {
   /** Multiple-choice tests: the questions, with their answers (server-side only). */
   questions?: Question[];
   /** Live interviews: each trait and its 1–20 points, in competency order (c1, c2, …). */
-  grading?: { name: string; points: number }[];
+  grading?: LiveCriterion[];
   title: string;
   difficulty: Difficulty;
   minutes: number;
@@ -100,9 +115,23 @@ export interface KitAttempt {
   candidateName: string;
   candidateEmail: string;
   startedAt: number;
+  /** When the whole interview's time runs out (server clock). Older attempts may not have one. */
+  deadlineAt?: number;
   finishedAt?: number;
   simulationResults: SimulationResult[];
   questionResults: QuestionResult[];
+  /** The hiring team's generated summary of this candidate, if they asked for one. */
+  summary?: CandidateSummary;
+}
+
+/** A plain-language read of a candidate across every part, written for the hiring team. */
+export interface CandidateSummary {
+  headline: string;
+  overview: string;
+  strengths: string[];
+  concerns: string[];
+  nextSteps: string[];
+  at: number;
 }
 
 export const DIFFICULTY_RANK: Record<Difficulty, number> = { easy: 0, medium: 1, hard: 2 };

@@ -92,6 +92,10 @@ export interface Session {
   snapshots: Snapshot[];
   hiddenTestResult?: HiddenTestResult;
   review?: Review;
+  /** The interview-link attempt this session belongs to (kits). */
+  attemptId?: string;
+  /** When that whole interview's time runs out; the session can't run past it. */
+  kitDeadlineAt?: number;
 }
 
 /** Process statistics derived from a session; see docs/CODEBASE_ASSESSMENT_REVIEW.md. */

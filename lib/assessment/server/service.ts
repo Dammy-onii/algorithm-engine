@@ -15,6 +15,8 @@ import type {
 import { getHiddenTestRunner } from "./hiddenTests";
 import { newId } from "./link";
 
+import { assertOpen, kitPart } from "@/lib/kits/clock";
+
 export type ServiceErrorCode =
   | "invalid" | "not_found" | "link_used" | "already_submitted" | "expired";
 
@@ -140,12 +142,19 @@ export interface CandidateSessionView {
   files: FileMap;
 }
 
-export function candidateView(session: Session, assessment: Assessment): CandidateSessionView {
+/** The earlier of the assessment's own time limit and the whole interview's deadline. */
+function sessionDeadline(session: Session, assessment: Assessment): number | null {
   const limit = assessment.settings.timeLimitMinutes;
+  const own = limit === null ? null : session.startedAt + limit * 60_000;
+  if (session.kitDeadlineAt === undefined) return own;
+  return own === null ? session.kitDeadlineAt : Math.min(own, session.kitDeadlineAt);
+}
+
+export function candidateView(session: Session, assessment: Assessment): CandidateSessionView {
   return {
     sessionId: session.id,
     startedAt: session.startedAt,
-    deadline: limit === null ? null : session.startedAt + limit * 60_000,
+    deadline: sessionDeadline(session, assessment),
     status: session.status,
     files: session.files,
   };
@@ -158,9 +167,34 @@ export function candidateView(session: Session, assessment: Assessment): Candida
 export async function startSession(
   store: AssessmentStore,
   assessmentId: string,
-  input: { name?: unknown; email?: unknown; sessionId?: unknown },
+  input: { name?: unknown; email?: unknown; sessionId?: unknown; attemptToken?: unknown },
 ): Promise<{ view: CandidateSessionView; resumed: boolean }> {
   const assessment = await loadAssessment(store, assessmentId);
+
+  // Opened from an interview link: each candidate gets their own session, inside their time.
+  const part = await kitPart(input.attemptToken, (stage) => stage.type === "codebase" && stage.refId === assessmentId);
+  if (part) {
+    const mine = (await store.listSessions(assessmentId)).find((s) => s.attemptId === part.attempt.id);
+    if (mine?.status === "submitted") throw new ServiceError("already_submitted", "You have already submitted this assessment.");
+    if (mine) return { view: candidateView(mine, assessment), resumed: true };
+    assertOpen(part);
+    const now = Date.now();
+    const session: Session = {
+      id: newId(16),
+      assessmentId,
+      candidate: { name: part.attempt.candidateName, email: part.attempt.candidateEmail },
+      startedAt: now,
+      lastSavedAt: now,
+      status: "in_progress",
+      files: { ...assessment.files },
+      snapshots: [{ at: 0, reason: "start", changes: { ...assessment.files } }],
+      attemptId: part.attempt.id,
+      kitDeadlineAt: part.deadlineAt,
+    };
+    await store.saveSession(session);
+    return { view: candidateView(session, assessment), resumed: false };
+  }
+
   const existing = (await store.listSessions(assessmentId))[0];
 
   if (existing) {
@@ -221,8 +255,8 @@ export async function saveProgress(
 ): Promise<CandidateSessionView> {
   const { assessment, session } = await loadOpenSession(store, assessmentId, sessionId);
   const now = Date.now();
-  const limit = assessment.settings.timeLimitMinutes;
-  if (limit !== null && now > session.startedAt + limit * 60_000 + EXPIRY_GRACE_MS) {
+  const deadline = sessionDeadline(session, assessment);
+  if (deadline !== null && now > deadline + EXPIRY_GRACE_MS) {
     throw new ServiceError("expired", "The time limit has passed. Submit what you have.");
   }
   const reason: SnapshotReason = input.reason === "run" ? "run" : "autosave";
@@ -240,11 +274,11 @@ export async function submitSession(
 ): Promise<Session> {
   const { assessment, session } = await loadOpenSession(store, assessmentId, sessionId);
   const now = Date.now();
-  const limit = assessment.settings.timeLimitMinutes;
+  const deadline = sessionDeadline(session, assessment);
   applySave(session, files(input.files, "Files"), "submit", now);
   session.status = "submitted";
   session.submittedAt = now;
-  session.late = limit !== null && now > session.startedAt + limit * 60_000 + EXPIRY_GRACE_MS;
+  session.late = deadline !== null && now > deadline + EXPIRY_GRACE_MS;
   try {
     session.hiddenTestResult = await getHiddenTestRunner().run(assessment, session.files);
   } catch (error) {

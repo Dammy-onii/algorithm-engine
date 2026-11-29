@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createLinkToken, verifyLinkToken } from "@/lib/assessment/server/link";
 
@@ -7,13 +7,14 @@ import { getAssessmentStore, setAssessmentStore } from "@/lib/assessment/storage
 import { MemoryAssessmentStore } from "@/lib/assessment/storage/memoryStore";
 
 import { candidateRows } from "@/lib/kits/dashboard";
-import { MemoryKitRepository } from "@/lib/kits/repository";
+import { MemoryKitRepository, setKitRepository } from "@/lib/kits/repository";
+import { startSession } from "@/lib/assessment/server/service";
 
 import { MemoryLiveInterviewStore } from "../server/store";
 import { interviewCatalog } from "../setup/catalog";
 import {
   createInterviewKit,
-  updateKitSettings,
+  updateKit,
   finishAttempt,
   loadKit,
   loadQuestionStage,
@@ -21,6 +22,7 @@ import {
   publicQuestions,
   recordSimulationResult,
   startAttempt,
+  attemptStatus,
   submitQuestionAnswers,
 } from "../setup/kit";
 import { htmlToText, parseWebsiteUrl } from "../setup/website";
@@ -82,9 +84,9 @@ describe("interview kits", () => {
     const liveStage = kit.stages.find((s) => s.type === "live")!;
     expect((await store.getInterview(liveStage.refId))?.brief.camera).toBe("required");
 
-    const simStage = kit.stages.find((s) => s.type === "simulation")!;
+    const simStage = kit.stages.find((s: { type: string }) => s.type === "simulation")!;
     const codeStage = kit.stages.find((s) => s.type === "codebase")!;
-    const updated = await updateKitSettings(kits, store, kit, {
+    const updated = await updateKit(kits, store, kit, {
       title: "Clinicly backend interview",
       stages: [
         { refId: liveStage.refId, title: "Talk with Alex", minutes: 99, camera: "optional" },
@@ -99,6 +101,52 @@ describe("interview kits", () => {
     expect(updated.stages.find((s) => s.type === "live")).toMatchObject({ title: "Talk with Alex", minutes: 25 });
     expect(updated.stages.find((s) => s.type === "simulation")!.candidatePath).toMatch(/limit=12$/);
     expect((await getAssessmentStore().getAssessment(codeStage.refId))?.settings.timeLimitMinutes).toBe(33);
+  });
+
+  it("adds, removes and rewrites parts: questions, live criteria and library picks", async () => {
+    const catalog = interviewCatalog();
+    const code = catalog.find((i) => i.type === "codebase")!;
+    const sim = catalog.find((i) => i.type === "simulation")!;
+    const kit = await createInterviewKit(store, kits, owner, { company: "Clinicly", backstory: "Clinicly makes scheduling software.", items: [code.id], live });
+    const liveStage = kit.stages.find((s) => s.type === "live")!;
+    const codeStage = kit.stages.find((s) => s.type === "codebase")!;
+    const question = { prompt: "Which is safest?", options: ["A", "B"], correct: [1], kind: "single", context: "" };
+
+    const updated = await updateKit(kits, store, kit, {
+      title: kit.title,
+      stages: [
+        {
+          refId: liveStage.refId,
+          minutes: 20,
+          live: {
+            role: "Staff engineer",
+            scenario: "A new clinic chain is onboarding.",
+            mustCover: ["Rollout plan"],
+            grading: [{ name: "System design", points: 12, fullMarks: "Covers failure modes", lookFor: ["Names trade-offs"] }],
+          },
+        },
+        { add: "catalog", id: sim.id, minutes: 15 },
+        { add: "questions", title: "Warm-up", minutes: 8, questions: [question] },
+      ],
+    });
+    // The codebase part was left out, so it's removed; the new ones are added.
+    expect(updated.stages.some((s) => s.refId === codeStage.refId)).toBe(false);
+    expect(updated.stages.map((s) => s.type).sort()).toEqual(["live", "questions", "simulation"]);
+    const test = updated.stages.find((s) => s.type === "questions")!;
+    expect(test).toMatchObject({ title: "Warm-up", minutes: 8 });
+    expect(test.questions?.[0].correct).toEqual([1]);
+
+    const brief = (await store.getInterview(liveStage.refId))!.brief;
+    expect(brief.role).toBe("Staff engineer");
+    expect(brief.mustCover).toEqual(["Rollout plan"]);
+    expect(brief.competencies).toEqual([
+      expect.objectContaining({ id: "c1", name: "System design", weight: 3, lookFor: ["All 12 points: Covers failure modes", "Names trade-offs"] }),
+    ]);
+    expect(brief.knowledgeBase.find((k) => k.content === "A new clinic chain is onboarding.")).toBeTruthy();
+    expect(updated.stages.find((s) => s.type === "live")!.grading?.[0]).toMatchObject({ name: "System design", points: 12 });
+
+    // Editing a test's questions replaces them; a broken question is refused.
+    await expect(updateKit(kits, store, updated, { stages: [{ refId: test.refId, questions: [{ prompt: "No answers", options: ["A", "B"], correct: [] }] }] })).rejects.toMatchObject({ code: "invalid" });
   });
 
   it("rejects points outside 1–20", async () => {
@@ -194,6 +242,48 @@ describe("interview kits", () => {
     expect(attempts[0].questionResults[0]).toMatchObject({ correct: 2, total: 3 });
     const rows = candidateRows(kit, attempts, { live: new Map(), codebase: new Map() });
     expect(rows[0].parts[0]).toMatchObject({ headline: "2 of 3 correct", status: "done" });
+  });
+
+  it("keeps the interview's clock on the server: deadline, resume by email, no work after time", async () => {
+    setKitRepository(kits);
+    try {
+      const questions = { minutes: 10, questions: [{ kind: "single", context: "", prompt: "2 + 2?", options: ["3", "4"], correct: [1] }] };
+      const code = interviewCatalog().find((i) => i.type === "codebase")!;
+      const kit = await createInterviewKit(store, kits, owner, { company: "Clinicly", backstory: "Clinic software.", items: [code.id], live: null, questions });
+      const total = kit.stages.reduce((sum, s) => sum + s.minutes, 0);
+      const kitToken = loadKitTokenFor(kit.id);
+
+      const first = await startAttempt(kits, kitToken, { name: "Ada Obi", email: "ada@example.com" });
+      expect(first.deadlineAt - first.startedAt).toBe(total * 60_000);
+      expect(first.resumed).toBe(false);
+      // Same person, another browser: same attempt, same clock.
+      const again = await startAttempt(kits, kitToken, { name: "Ada", email: "ADA@example.com" });
+      expect(again).toMatchObject({ resumed: true, deadlineAt: first.deadlineAt, attemptToken: first.attemptToken });
+      expect(await attemptStatus(kits, first.attemptToken)).toMatchObject({ deadlineAt: first.deadlineAt, finished: false, timedOut: false });
+
+      // Two candidates on the same kit each get their own codebase session.
+      const second = await startAttempt(kits, kitToken, { name: "Ben Ade", email: "ben@example.com" });
+      const codeStage = kit.stages.find((s) => s.type === "codebase")!;
+      const assessments = getAssessmentStore();
+      const a = await startSession(assessments, codeStage.refId, { attemptToken: first.attemptToken });
+      const b = await startSession(assessments, codeStage.refId, { attemptToken: second.attemptToken });
+      expect(a.view.sessionId).not.toBe(b.view.sessionId);
+      expect(a.view.deadline).toBeLessThanOrEqual(first.deadlineAt);
+      expect((await startSession(assessments, codeStage.refId, { attemptToken: first.attemptToken })).view.sessionId).toBe(a.view.sessionId);
+
+      // After the deadline (plus grace) answers are refused and the dashboard calls it timed out.
+      const testToken = kit.stages.find((s) => s.type === "questions")!.candidatePath.split("/").pop()!;
+      const later = first.deadlineAt + 5 * 60_000;
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(later);
+      await expect(submitQuestionAnswers(kits, testToken, { attemptToken: first.attemptToken, answers: [[1]] })).rejects.toMatchObject({ code: "expired" });
+      expect(await attemptStatus(kits, first.attemptToken)).toMatchObject({ timedOut: true });
+      const rows = candidateRows(kit, await kits.listAttempts(kit.id), { live: new Map(), codebase: new Map() }, later);
+      expect(rows.find((r) => r.email === "ada@example.com")).toMatchObject({ timedOut: true, finishedAt: first.deadlineAt });
+    } finally {
+      vi.useRealTimers();
+      setKitRepository(undefined);
+    }
   });
 
   it("uses the time limit the team set for each interview", async () => {

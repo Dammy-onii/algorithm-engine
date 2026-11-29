@@ -1,7 +1,7 @@
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import type { InterviewKit, KitAttempt, QuestionResult, SimulationResult } from "@/lib/live-interview/setup/kitTypes";
+import type { CandidateSummary, InterviewKit, KitAttempt, QuestionResult, SimulationResult } from "@/lib/live-interview/setup/kitTypes";
 import { supabaseConfigured } from "@/lib/supabase/config";
 import { supabaseAdmin } from "@/lib/supabase/server";
 
@@ -21,6 +21,8 @@ export interface KitRepository {
   finishAttempt(id: string, at: number): Promise<void>;
   addSimulationResult(id: string, result: SimulationResult): Promise<void>;
   addQuestionResult(id: string, result: QuestionResult): Promise<void>;
+  /** Keep the hiring team's generated summary of a candidate. */
+  saveSummary(id: string, summary: CandidateSummary): Promise<void>;
 }
 
 const SAFE_ID = /^[A-Za-z0-9_-]{6,64}$/;
@@ -101,6 +103,10 @@ export class FileKitRepository implements KitRepository {
     const attempt = await this.getAttempt(id);
     if (attempt) await this.createAttempt({ ...attempt, questionResults: mergeQuestionResult(attempt.questionResults ?? [], result) });
   }
+  async saveSummary(id: string, summary: CandidateSummary) {
+    const attempt = await this.getAttempt(id);
+    if (attempt) await this.createAttempt({ ...attempt, summary });
+  }
 }
 
 /** In-memory, for tests. */
@@ -142,6 +148,10 @@ export class MemoryKitRepository implements KitRepository {
     const attempt = this.attempts.get(id);
     if (attempt) attempt.questionResults = mergeQuestionResult(attempt.questionResults ?? [], result);
   }
+  async saveSummary(id: string, summary: CandidateSummary) {
+    const attempt = this.attempts.get(id);
+    if (attempt) attempt.summary = structuredClone(summary);
+  }
 }
 
 interface KitRow {
@@ -160,8 +170,10 @@ interface AttemptRow {
   candidate_email: string;
   started_at: string;
   finished_at: string | null;
+  deadline_at: string | null;
   simulation_results: SimulationResult[];
   question_results: QuestionResult[] | null;
+  summary: CandidateSummary | null;
 }
 
 const kitFromRow = (r: KitRow): InterviewKit => ({
@@ -180,6 +192,8 @@ const attemptFromRow = (r: AttemptRow): KitAttempt => ({
   candidateEmail: r.candidate_email,
   startedAt: Date.parse(r.started_at),
   finishedAt: r.finished_at ? Date.parse(r.finished_at) : undefined,
+  deadlineAt: r.deadline_at ? Date.parse(r.deadline_at) : undefined,
+  summary: r.summary ?? undefined,
   simulationResults: r.simulation_results ?? [],
   questionResults: r.question_results ?? [],
 });
@@ -229,6 +243,7 @@ export class SupabaseKitRepository implements KitRepository {
         candidate_name: a.candidateName,
         candidate_email: a.candidateEmail,
         started_at: new Date(a.startedAt).toISOString(),
+        deadline_at: a.deadlineAt ? new Date(a.deadlineAt).toISOString() : null,
         simulation_results: a.simulationResults,
         question_results: a.questionResults,
       }),
@@ -255,12 +270,17 @@ export class SupabaseKitRepository implements KitRepository {
     if (!attempt) return;
     check(await this.db.from("kit_attempts").update({ question_results: mergeQuestionResult(attempt.questionResults, result) }).eq("id", id));
   }
+  async saveSummary(id: string, summary: CandidateSummary) {
+    check(await this.db.from("kit_attempts").update({ summary }).eq("id", id));
+  }
 }
 
 const globalForKits = globalThis as unknown as { __ctrlKitRepository?: KitRepository };
 
 export function getKitRepository(): KitRepository {
-  if (globalForKits.__ctrlKitRepository) return globalForKits.__ctrlKitRepository;
+  const cached = globalForKits.__ctrlKitRepository;
+  // After a code reload in development the cached object may be from the old class: rebuild it.
+  if (cached && (cached instanceof SupabaseKitRepository || cached instanceof FileKitRepository || cached instanceof MemoryKitRepository)) return cached;
   let repo: KitRepository;
   if (supabaseConfigured()) repo = new SupabaseKitRepository();
   else if (process.env.NODE_ENV !== "production") repo = new FileKitRepository(path.join(process.cwd(), ".data", "kits"));

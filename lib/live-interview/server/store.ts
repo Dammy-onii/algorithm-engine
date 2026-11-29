@@ -122,7 +122,9 @@ const globalForStore = globalThis as unknown as { __ctrlLiveInterviewStore?: Liv
  * Supabase is configured), "file" (local development default) or "memory".
  */
 export function getLiveInterviewStore(): LiveInterviewStore {
-  if (globalForStore.__ctrlLiveInterviewStore) return globalForStore.__ctrlLiveInterviewStore;
+  const cached = globalForStore.__ctrlLiveInterviewStore;
+  // After a code reload in development the cached object may be from the old classes: rebuild it.
+  if (cached && (cached instanceof SupabaseLiveInterviewStore || cached instanceof MemoryLiveInterviewStore || cached instanceof FileLiveInterviewStore)) return cached;
   const choice = process.env.ASSESSMENT_STORE || (supabaseStorageAvailable() ? "supabase" : process.env.NODE_ENV === "production" ? "" : "file");
   let store: LiveInterviewStore;
   if (choice === "supabase") store = new SupabaseLiveInterviewStore();

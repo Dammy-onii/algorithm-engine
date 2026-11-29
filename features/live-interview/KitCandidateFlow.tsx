@@ -19,6 +19,10 @@ interface Progress {
   email: string;
   /** When the candidate entered their details: the clock for the whole interview starts here. */
   startedAt?: number;
+  /** The server's deadline for the whole interview. */
+  deadlineAt?: number;
+  /** Server time minus this browser's time, so a wrong computer clock doesn't change the countdown. */
+  offsetMs?: number;
   /** The part on screen; null (or missing) shows the interview page with every part. */
   step?: number | null;
   /** Parts the candidate has submitted, by their path. */
@@ -32,6 +36,23 @@ const primary = "inline-flex items-center justify-center rounded-full bg-ink px-
 const secondary = "inline-flex items-center justify-center rounded-full border border-line bg-white px-5 py-2.5 text-sm font-medium transition hover:border-ink/30";
 
 const pathOf = (candidatePath: string) => candidatePath.split("?")[0];
+
+/** The server's view of the candidate's clock (GET /api/kits/attempts/…). */
+interface ClockView {
+  startedAt: number;
+  deadlineAt: number;
+  serverNow: number;
+  finished: boolean;
+  timedOut: boolean;
+}
+
+function readProgress(key: string): Progress | null {
+  try {
+    return JSON.parse(localStorage.getItem(key) ?? "null") as Progress | null;
+  } catch {
+    return null;
+  }
+}
 
 function clock(ms: number) {
   const s = Math.max(0, Math.ceil(ms / 1000));
@@ -54,21 +75,39 @@ export function KitCandidateFlow({ kitToken, title, company, stages }: Props) {
     if (progress) setKitCandidate({ name: progress.name, email: progress.email, attemptToken: progress.attemptToken });
   }, [progress]);
 
-  // Links started before the overall clock existed: start it now.
+  // The server keeps the clock: fetch its deadline when the page opens and every so often.
+  const attemptToken = progress?.attemptToken;
   useEffect(() => {
-    if (progress && !progress.startedAt && !progress.finished) save({ ...progress, startedAt: Date.now() });
-  });
+    if (!attemptToken) return;
+    let cancelled = false;
+    const sync = async () => {
+      const response = await fetch(`/api/kits/attempts/${encodeURIComponent(attemptToken)}`, { cache: "no-store" }).catch(() => null);
+      const data = response?.ok ? ((await response.json()) as ClockView) : null;
+      if (!data || cancelled) return;
+      const current = readProgress(storageKey);
+      if (!current || current.attemptToken !== attemptToken) return;
+      save({
+        ...current,
+        startedAt: data.startedAt,
+        deadlineAt: data.deadlineAt,
+        offsetMs: data.serverNow - Date.now(),
+        ...(data.finished || data.timedOut ? { finished: true, timedOut: data.timedOut, step: null } : {}),
+      });
+    };
+    void sync();
+    const timer = setInterval(sync, 60_000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [attemptToken, storageKey]);
 
   // A part tells this page when it's submitted: mark it done and go back to the list.
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       if (event.origin !== window.location.origin || event.data?.type !== PART_DONE_MESSAGE || typeof event.data.path !== "string") return;
-      let current: Progress | null = null;
-      try {
-        current = JSON.parse(localStorage.getItem(storageKey) ?? "null") as Progress | null;
-      } catch {
-        return;
-      }
+      const current = readProgress(storageKey);
       if (!current || current.finished) return;
       const done = [...new Set([...(current.done ?? []), event.data.path as string])];
       save({ ...current, done, step: null });
@@ -85,7 +124,7 @@ export function KitCandidateFlow({ kitToken, title, company, stages }: Props) {
   }
 
   // The overall clock: when it runs out the interview is handed in as it stands.
-  const endsAt = progress?.startedAt ? progress.startedAt + totalMinutes * 60_000 : null;
+  const endsAt = progress?.deadlineAt ? progress.deadlineAt - (progress.offsetMs ?? 0) : null;
   useEffect(() => {
     if (!endsAt || progress?.finished) return;
     const timer = setInterval(() => {
@@ -99,7 +138,7 @@ export function KitCandidateFlow({ kitToken, title, company, stages }: Props) {
   if (!progress) return <Intro kitToken={kitToken} title={title} company={company} stages={stages} onStarted={(p) => save(p)} />;
   if (progress.finished) return <Finished title={title} company={company} timedOut={progress.timedOut} />;
 
-  const leftMs = endsAt ? Math.min(totalMinutes * 60_000, endsAt - now) : totalMinutes * 60_000;
+  const leftMs = endsAt ? Math.min(totalMinutes * 60_000, Math.max(0, endsAt - now)) : totalMinutes * 60_000;
   const done = new Set(progress.done ?? []);
   const isDone = (stage: PublicKitStage) => done.has(pathOf(stage.candidatePath));
   const step = typeof progress.step === "number" ? Math.min(Math.max(progress.step, 0), stages.length - 1) : null;
@@ -247,7 +286,17 @@ function Intro({ kitToken, title, company, stages, onStarted }: Props & { onStar
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error ?? "Couldn't start the interview.");
-      onStarted({ attemptToken: data.attemptToken, name: data.name, email: data.email, startedAt: Date.now(), step: null, done: [] });
+      onStarted({
+        attemptToken: data.attemptToken,
+        name: data.name,
+        email: data.email,
+        startedAt: data.startedAt,
+        deadlineAt: data.deadlineAt,
+        offsetMs: data.serverNow - Date.now(),
+        step: null,
+        done: [],
+        ...(data.finished || data.timedOut ? { finished: true, timedOut: data.timedOut } : {}),
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Couldn't start the interview.");
       setBusy(false);
@@ -260,8 +309,9 @@ function Intro({ kitToken, title, company, stages, onStarted }: Props & { onStar
         <p className="font-mono text-[11px] tracking-[0.16em] text-ink-40 uppercase">{company}</p>
         <h1 className="mt-3 text-3xl font-medium tracking-[-0.03em] sm:text-4xl">{title}</h1>
         <p className="mt-3 text-base text-ink-60">
-          {stages.length} {stages.length === 1 ? "part" : "parts"}, {minutes} minutes in all. The clock starts as soon as you enter your details,
-          and runs for the whole interview. You can do the parts in any order and come back to this page between them.
+          {stages.length} {stages.length === 1 ? "part" : "parts"}, {minutes} minutes in all. The clock starts as soon as you enter your details
+          and runs for the whole interview, even if you close the page. You can do the parts in any order and come back here between them. Already
+          started? Enter the same email to pick up where you left off.
         </p>
         <ol className="mt-8 border-t border-line">
           {stages.map((stage, i) => (

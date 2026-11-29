@@ -19,7 +19,9 @@ const globalForStore = globalThis as unknown as { __ctrlAssessmentStore?: Assess
  * implementation is added.
  */
 export function getAssessmentStore(): AssessmentStore {
-  if (globalForStore.__ctrlAssessmentStore) return globalForStore.__ctrlAssessmentStore;
+  const cached = globalForStore.__ctrlAssessmentStore;
+  // After a code reload in development the cached object may be from the old classes: rebuild it.
+  if (cached && (cached instanceof SupabaseAssessmentStore || cached instanceof MemoryAssessmentStore || cached instanceof FileAssessmentStore)) return cached;
   const choice = process.env.ASSESSMENT_STORE || (supabaseStorageAvailable() ? "supabase" : process.env.NODE_ENV === "production" ? "" : "file");
   let store: AssessmentStore;
   if (choice === "supabase") store = new SupabaseAssessmentStore();

@@ -5,11 +5,11 @@ import { redirect } from "next/navigation";
 import { CopyLink } from "@/features/account/CopyLink";
 import { Nav } from "@/features/landing/components/Nav";
 import { Eyebrow } from "@/features/landing/components/primitives";
+import { OUTCOME_DOT, OutcomeBadge } from "@/features/account/Outcome";
 import { createLinkToken } from "@/lib/assessment/server/link";
-import { getAssessmentStore } from "@/lib/assessment/storage";
 import { candidateRows, OUTCOME_LABEL, type CandidateRow, type Outcome, type PartResult } from "@/lib/kits/dashboard";
 import { getKitRepository } from "@/lib/kits/repository";
-import { getLiveInterviewStore } from "@/lib/live-interview/server/store";
+import { loadKitSessions } from "@/lib/kits/sessions";
 import { kitCandidatePath } from "@/lib/live-interview/setup/kit";
 import { TYPE_LABEL, type InterviewKit, type KitStage } from "@/lib/live-interview/setup/kitTypes";
 import { supabaseConfigured } from "@/lib/supabase/config";
@@ -18,19 +18,6 @@ import { createSupabaseServerClient } from "@/lib/supabase/server";
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Dashboard — CTRL", robots: { index: false } };
 
-const OUTCOME_STYLE: Record<Outcome, string> = {
-  passed: "bg-green-50 text-green-800",
-  failed: "bg-rose-50 text-rose-800",
-  review: "bg-amber-50 text-amber-900",
-  pending: "bg-line-soft text-ink-60",
-};
-const OUTCOME_DOT: Record<Outcome, string> = {
-  passed: "bg-green-600",
-  failed: "bg-rose-600",
-  review: "bg-amber-500",
-  pending: "bg-ink-40",
-};
-
 function resultHref(stage: KitStage, part: PartResult): string | undefined {
   if (!part.sessionId) return undefined;
   if (stage.type === "live") return `/live/review/${createLinkToken("live-review", stage.refId)}/${part.sessionId}`;
@@ -38,31 +25,8 @@ function resultHref(stage: KitStage, part: PartResult): string | undefined {
   return undefined;
 }
 
-async function loadSessions(kit: InterviewKit) {
-  const liveStore = getLiveInterviewStore();
-  const assessmentStore = getAssessmentStore();
-  const live = new Map();
-  const codebase = new Map();
-  await Promise.all(
-    kit.stages.map(async (stage) => {
-      if (stage.type === "live") live.set(stage.refId, await liveStore.listSessions(stage.refId));
-      if (stage.type === "codebase") codebase.set(stage.refId, await assessmentStore.listSessions(stage.refId));
-    }),
-  );
-  return { live, codebase };
-}
-
 const date = (ms: number) => new Date(ms).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
 const count = (rows: CandidateRow[], outcome: Outcome) => rows.filter((r) => r.outcome === outcome).length;
-
-function OutcomeBadge({ outcome }: { outcome: Outcome }) {
-  return (
-    <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium whitespace-nowrap ${OUTCOME_STYLE[outcome]}`}>
-      <span className={`h-1.5 w-1.5 rounded-full ${OUTCOME_DOT[outcome]}`} aria-hidden="true" />
-      {OUTCOME_LABEL[outcome]}
-    </span>
-  );
-}
 
 /** One list in the review summary: who passed, who needs a look. */
 function Shortlist({ title, empty, people }: { title: string; empty: string; people: { row: CandidateRow; kit: InterviewKit }[] }) {
@@ -75,7 +39,7 @@ function Shortlist({ title, empty, people }: { title: string; empty: string; peo
         <ul className="mt-2 border-t border-line">
           {people.map(({ row, kit }) => (
             <li key={row.attemptId} className="flex items-baseline justify-between gap-4 border-b border-line py-2.5 text-sm">
-              <a href={`#kit-${kit.id}`} className="shrink-0 font-medium hover:underline">{row.name}</a>
+              <Link href={`/dashboard/interviews/${kit.id}/candidates/${row.attemptId}`} className="shrink-0 font-medium hover:underline">{row.name}</Link>
               <span className="min-w-0 truncate text-xs text-ink-40">{kit.title}</span>
             </li>
           ))}
@@ -104,7 +68,7 @@ export default async function DashboardPage() {
 
   const kits = await getKitRepository().listKitsForOwner(ownerId);
   const sections = await Promise.all(
-    kits.map(async (kit) => ({ kit, rows: candidateRows(kit, await getKitRepository().listAttempts(kit.id), await loadSessions(kit)) })),
+    kits.map(async (kit) => ({ kit, rows: candidateRows(kit, await getKitRepository().listAttempts(kit.id), await loadKitSessions(kit)) })),
   );
   const everyone = sections.flatMap(({ kit, rows }) => rows.map((row) => ({ row, kit })));
   const all = everyone.map((e) => e.row);
@@ -168,7 +132,9 @@ export default async function DashboardPage() {
               <section key={kit.id} id={`kit-${kit.id}`} className="mt-16 scroll-mt-24 border-t border-line pt-10">
                 <div className="flex flex-wrap items-start justify-between gap-6">
                   <div className="min-w-0">
-                    <h2 className="text-2xl font-medium tracking-[-0.02em]">{kit.title}</h2>
+                    <h2 className="text-2xl font-medium tracking-[-0.02em]">
+                      <Link href={`/dashboard/interviews/${kit.id}`} className="hover:underline">{kit.title}</Link>
+                    </h2>
                     <p className="mt-1 text-sm text-ink-60">
                       {kit.stages.map((s) => TYPE_LABEL[s.type]).join(" → ")} · set {date(kit.createdAt)}
                     </p>
@@ -187,9 +153,10 @@ export default async function DashboardPage() {
                   <div className="w-full max-w-md">
                     <div className="mb-1.5 flex items-baseline justify-between gap-3">
                       <p className="text-xs text-ink-40">Candidate link</p>
-                      <Link href={`/dashboard/interviews/${kit.id}`} className="text-sm font-medium underline-offset-2 hover:underline">
-                        Settings →
-                      </Link>
+                      <span className="flex gap-4 text-sm font-medium">
+                        <Link href={`/dashboard/interviews/${kit.id}/edit`} className="underline-offset-2 hover:underline">Edit</Link>
+                        <Link href={`/dashboard/interviews/${kit.id}`} className="underline-offset-2 hover:underline">Open →</Link>
+                      </span>
                     </div>
                     <CopyLink path={kitCandidatePath(kit.id)} />
                   </div>
@@ -216,9 +183,9 @@ export default async function DashboardPage() {
                         {rows.map((row) => (
                           <tr key={row.attemptId} className="border-b border-line align-top">
                             <td className="py-4 pr-4">
-                              <span className="block font-medium">{row.name}</span>
+                              <Link href={`/dashboard/interviews/${kit.id}/candidates/${row.attemptId}`} className="block font-medium hover:underline">{row.name}</Link>
                               <span className="block text-xs text-ink-40">{row.email}</span>
-                              <span className="block text-xs text-ink-40">Started {date(row.startedAt)}{row.finishedAt ? " · finished" : ""}</span>
+                              <span className="block text-xs text-ink-40">Started {date(row.startedAt)}{row.timedOut ? " · ran out of time" : row.finishedAt ? " · finished" : ""}</span>
                             </td>
                             {row.parts.map((part, i) => {
                               const href = resultHref(kit.stages[i], part);
