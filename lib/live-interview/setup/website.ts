@@ -4,6 +4,8 @@ import { isIP } from "node:net";
 import { ServiceError } from "@/lib/assessment/server/service";
 
 const MAX_PAGE_BYTES = 1_500_000;
+const MAX_SCRIPT_BYTES = 4_000_000;
+const MAX_SCRIPTS = 3;
 const MAX_TEXT_CHARS = 40_000;
 const MAX_EXTRA_PAGES = 3;
 const FETCH_TIMEOUT_MS = 10_000;
@@ -62,13 +64,18 @@ async function assertPublicHost(url: URL) {
 }
 
 async function fetchHtml(start: URL): Promise<{ url: URL; html: string }> {
+  const { url, body } = await fetchText(start, "text/html,*/*;q=0.5", /html|text\/plain/i, MAX_PAGE_BYTES);
+  return { url, html: body };
+}
+
+async function fetchText(start: URL, accept: string, type: RegExp, maxBytes: number): Promise<{ url: URL; body: string }> {
   let url = start;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     await assertPublicHost(url);
     const response = await fetch(url, {
       redirect: "manual",
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-      headers: { "user-agent": "Mozilla/5.0 (compatible; CTRL-interview-setup/1.0)", accept: "text/html,*/*;q=0.5" },
+      headers: { "user-agent": "Mozilla/5.0 (compatible; CTRL-interview-setup/1.0)", accept },
     });
     if (response.status >= 300 && response.status < 400 && response.headers.get("location")) {
       url = new URL(response.headers.get("location")!, url);
@@ -76,20 +83,19 @@ async function fetchHtml(start: URL): Promise<{ url: URL; html: string }> {
       continue;
     }
     if (!response.ok) throw new ServiceError("invalid", `The website answered with an error (${response.status}).`);
-    const type = response.headers.get("content-type") ?? "";
-    if (!/html|text\/plain/i.test(type)) throw new ServiceError("invalid", "That address isn't a web page.");
+    if (!type.test(response.headers.get("content-type") ?? "")) throw new ServiceError("invalid", "That address isn't a web page.");
     const reader = response.body?.getReader();
-    if (!reader) return { url, html: "" };
+    if (!reader) return { url, body: "" };
     const chunks: Uint8Array[] = [];
     let size = 0;
-    while (size < MAX_PAGE_BYTES) {
+    while (size < maxBytes) {
       const { done, value } = await reader.read();
       if (done) break;
       chunks.push(value);
       size += value.byteLength;
     }
     await reader.cancel().catch(() => {});
-    return { url, html: new TextDecoder().decode(Buffer.concat(chunks)) };
+    return { url, body: new TextDecoder().decode(Buffer.concat(chunks)) };
   }
   throw new ServiceError("invalid", "The website redirected too many times.");
 }
@@ -125,6 +131,43 @@ export function htmlToText(html: string): { title: string; text: string } {
   return { title, text: description ? `${description}\n\n${text}` : text };
 }
 
+/**
+ * Sites built as single-page apps (React, Vue, Vite…) ship an empty page and put their
+ * copy in a JavaScript bundle. Pull the human-readable sentences out of the site's own
+ * scripts so those sites can still be read without running them.
+ */
+export function copyFromScript(source: string): string[] {
+  const found = new Set<string>();
+  for (const match of source.matchAll(/"((?:[^"\\\n]|\\.){0,500})"|'((?:[^'\\\n]|\\.){0,500})'|`((?:[^`\\$]|\\.){0,500})`/g)) {
+    const text = (match[1] ?? match[2] ?? match[3]).replace(/\\n/g, " ").replace(/\s+/g, " ").trim();
+    if (text.length < 8 || !/\s/.test(text) || !/^[A-Z0-9"'“(•$€£]/.test(text)) continue;
+    const letters = text.match(/[A-Za-z]/g)?.length ?? 0;
+    if (letters / text.length < 0.7) continue;
+    // Code, URLs, CSS classes and library error messages rather than the site's copy.
+    if (/[{};=<>`\\]|\(\)|https?:|\.(js|css)\b|\b(function|return|null|undefined|React|component|render|hydrat)/i.test(text)) continue;
+    found.add(text);
+  }
+  return [...found];
+}
+
+async function readScripts(html: string, base: URL): Promise<string> {
+  const sources = [...html.matchAll(/<script[^>]+src=["']([^"']+)["']/gi)]
+    .map((match) => {
+      try {
+        return new URL(match[1], base);
+      } catch {
+        return null;
+      }
+    })
+    .filter((url): url is URL => !!url && url.hostname.replace(/^www\./, "") === base.hostname.replace(/^www\./, ""))
+    .slice(0, MAX_SCRIPTS);
+  const scripts = await Promise.allSettled(
+    sources.map((src) => fetchText(src, "application/javascript,*/*;q=0.5", /javascript|ecmascript|text\/plain/i, MAX_SCRIPT_BYTES)),
+  );
+  const lines = scripts.flatMap((result) => (result.status === "fulfilled" ? copyFromScript(result.value.body) : []));
+  return [...new Set(lines)].join("\n");
+}
+
 function usefulLinks(html: string, base: URL): URL[] {
   const seen = new Set<string>([base.href.replace(/#.*$/, "")]);
   const links: URL[] = [];
@@ -154,7 +197,12 @@ export async function readCompanyWebsite(raw: string): Promise<WebsitePage[]> {
     if (error instanceof ServiceError) throw error;
     throw new ServiceError("invalid", "Couldn't open that website. Check the address, or upload a PDF instead.");
   });
-  const pages: WebsitePage[] = [{ url: url.href, ...htmlToText(html) }];
+  const home = htmlToText(html);
+  if (home.text.length < 200) {
+    const copy = await readScripts(html, url).catch(() => "");
+    if (copy) home.text = `${home.text}\n\n${copy}`.trim();
+  }
+  const pages: WebsitePage[] = [{ url: url.href, ...home }];
   const extras = await Promise.allSettled(
     usefulLinks(html, url).map(async (link) => {
       const page = await fetchHtml(link);

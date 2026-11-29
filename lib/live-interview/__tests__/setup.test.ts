@@ -209,3 +209,11 @@ describe("website reading", () => {
     expect(() => parseWebsiteUrl("localhost")).toThrow();
   });
 });
+
+describe("copyFromScript", () => {
+  it("keeps a single-page site's copy and drops code and library messages", async () => {
+    const { copyFromScript } = await import("@/lib/live-interview/setup/website");
+    const bundle = `const a="Spend locally with a multi-currency wallet";e.jsx("p",{children:"We follow AML/KYC standards."});var c="flex items-center gap-2";throw Error("You should call navigate() in a React.useEffect()");x='https://cdn.example.com/a.js'`;
+    expect(copyFromScript(bundle)).toEqual(["Spend locally with a multi-currency wallet", "We follow AML/KYC standards."]);
+  });
+});
